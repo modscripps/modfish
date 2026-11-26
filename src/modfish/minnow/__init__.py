@@ -6,9 +6,10 @@ are logged in `minnow_validation_notes.md` at the repository root.
 
 Modules: `load` (one unit's `.modraw` files on a fitted sample time), `align`
 (clock offset, drift and mount height against the 24 Hz CTD), `calibrate`
-(FP07 volts to temperature against the CTD).
+(FP07 volts to temperature against the CTD), `spectra` (segments and dT/dt
+spectra), `chi` (chi per thermistor and segment).
 """
 
-from modfish.minnow import align, calibrate, load
+from modfish.minnow import align, calibrate, chi, load, spectra
 
-__all__ = ["align", "calibrate", "load"]
+__all__ = ["align", "calibrate", "chi", "load", "spectra"]

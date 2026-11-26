@@ -1,0 +1,439 @@
+"""Chi per thermistor and segment from FP07 dT/dt spectra.
+
+Port of `minnow_chi_RR2610.m` (Matthew Alford, RR2610). Per segment:
+
+- spectrum corrected for first difference, ADC filter and FP07 response, then
+  converted to wavenumber with the package speed U = abs(W) (Taylor);
+- cutoff kc: last bin before the first two consecutive bins below
+  `snr_cut` x noise, above 2 cpm, capped at `fmax` Hz;
+- chi_obs = 6 D sum (Pk - Nk) dk over bins 1..kc (k1 = the 1 Hz bin);
+- unresolved variance: the Kraichnan fraction F of the gradient spectrum in
+  [k1, kc] with kB from eps (Osborn-Cox), iterated, chi = chi_obs / F;
+- a Kraichnan maximum-likelihood kB fit (Ruddick et al. 2000) as a diagnostic.
+
+`MinnowChiParams.rr2610()` reproduces the Matlab result. Departures from it
+are switches, logged in `minnow_validation_notes.md`.
+"""
+
+import dataclasses
+
+import gsw
+import numpy as np
+import pandas as pd
+from scipy.signal import butter
+
+from modfish.minnow import align, spectra
+
+FLAG_SLOW = 1  # Wmin < slow_w anywhere in the segment
+FLAG_DECEL = 2  # abs(W) 2-6 s earlier exceeds abs(W) now by > decel_dw
+FLAG_LOWSNR = 4  # kc < 3 k1 or chi_obs <= 0
+FLAG_F = 8  # F < f_flag
+FLAG_GRAD = 16  # abs(dTdz) < grad_min or N2 < n2_min: eps_chi NaN
+FLAG_SPIKE = 32  # max abs(dT/dt) > spike_k robust std
+FLAG_NOENV = 64  # N2 or dTdz undefined; F not applied (default preset only)
+
+
+@dataclasses.dataclass
+class MinnowChiParams:
+    """Segment chi settings. Defaults are the RR2610 values unless noted.
+
+    Parameters
+    ----------
+    L, step, nw, nov : int
+        Samples: segment length, step, Welch piece and overlap.
+    tau0s : tuple of float
+        s, FP07 tau0 values. The first is the product, the others are the
+        sensitivity runs (`chi_tau003`, `chi_tau008`).
+    tau_exp : float
+        tau = tau0 U^tau_exp.
+    fp07_model : str
+        "double" or "single" pole.
+    D : float
+        m^2/s, thermal diffusivity.
+    gamma, q : float
+        Mixing efficiency, Kraichnan constant.
+    snr_cut, kmin_cut, fmax : float
+        kc rules: bins below snr_cut x noise, searched above kmin_cut cpm,
+        capped at fmax Hz.
+    n_iter, F_min : int, float
+        eps-F iterations, floor on F.
+    eps_floor : float
+        W/kg, floor on eps inside the iteration.
+    grad_floor : float
+        K/m, floor on dTdz inside the iteration.
+    matlab_nan_max : bool
+        Matlab `max(NaN, floor)` returns the floor. True reproduces that:
+        a NaN N2 or dTdz becomes the eps or gradient floor, F drops to its
+        floor and chi = chi_obs / F_min. False: F = 1 there, flag 64.
+    noise_q : float
+        Percentile of the segment spectra taken as the noise.
+    kB_grid : tuple
+        cpm, (min, max, n) log-spaced kB of the MLE fit.
+    mle_dof : float
+        Degrees of freedom per bin of the MLE fit.
+    slow_w, decel_dw, f_flag, grad_min, n2_min, spike_k : float
+        Flag thresholds.
+    nu_rr2610 : bool
+        Viscosity from the Matlab deep-water fit (x 1.02). False: gsw, from
+        CTD T, S, p at the segment (needs SA, p in the environment).
+    """
+
+    L: int = 653
+    step: int = 326
+    nw: int = 326
+    nov: int = 163
+    tau0s: tuple = (0.005, 0.003, 0.008)
+    tau_exp: float = -0.32
+    fp07_model: str = "double"
+    D: float = 1.4e-7
+    gamma: float = 0.2
+    q: float = 5.26
+    snr_cut: float = 3.0
+    kmin_cut: float = 2.0
+    fmax: float = 130.0
+    U_min: float = 0.2
+    n_iter: int = 10
+    F_min: float = 0.1
+    eps_floor: float = 1e-12
+    grad_floor: float = 2e-5
+    matlab_nan_max: bool = True
+    noise_q: float = 5.0
+    kB_grid: tuple = (5.0, 600.0, 60)
+    mle_dof: float = 6.0
+    slow_w: float = 0.4
+    decel_dw: float = 0.2
+    f_flag: float = 0.3
+    grad_min: float = 2e-5
+    n2_min: float = 1e-8
+    spike_k: float = 12.0
+    nu_rr2610: bool = True
+
+    @classmethod
+    def rr2610(cls):
+        """Settings of `minnow_chi_RR2610.m`."""
+        return cls()
+
+    @property
+    def aK(self):
+        return np.sqrt(6 * self.q)
+
+
+def kfrac(y, a):
+    """Fraction of the Kraichnan gradient spectrum y exp(-a y) below y."""
+    return 1 - np.exp(-a * y) * (1 + a * y)
+
+
+def environment(ctd, z="z", temp="t1", fc=24.0, ctd_gap=0.2):
+    """CTD depth (1 Hz low pass) and W = dz/dt on the CTD scans.
+
+    Parameters
+    ----------
+    ctd : xr.Dataset
+        24 Hz CTD with depth `z` (m, positive down) or `p` and `lat` to
+        compute it with gsw.
+
+    Returns
+    -------
+    dict
+        `tc` (s), `zf` (m), `W` (m/s, positive down), `T` (degC), and `SA`,
+        `p` when present.
+    """
+    tc = align.seconds(ctd.time.values)
+    if z in ctd:
+        zz = np.asarray(ctd[z].values, dtype=float)
+    else:
+        lat = float(np.nanmedian(ctd["lat"].values)) if "lat" in ctd else 0.0
+        zz = -gsw.z_from_p(np.asarray(ctd["p"].values, dtype=float), lat)
+    gap = np.r_[True, np.diff(tc) > ctd_gap]
+    b, a = butter(4, 1 / (fc / 2))
+    zf = zz.copy()
+    W = np.full(zz.shape, np.nan)
+    for j in np.split(np.arange(tc.size), np.flatnonzero(gap)[1:]):
+        if j.size < 100:
+            continue
+        zj = align._fill_nearest(zz[j])
+        zf[j] = align.matlab_filtfilt(b, a, zj)
+        W[j] = np.gradient(zf[j]) * fc
+    env = {"tc": tc, "zf": zf, "W": W, "T": np.asarray(ctd[temp].values, dtype=float)}
+    for k in ("SA", "p"):
+        if k in ctd:
+            env[k] = np.asarray(ctd[k].values, dtype=float)
+    return env
+
+
+def background_run10(SA, CT, theta, g0=9.81):
+    """N2 and dtheta/dz per profile, Matlab `minnow_chi_RR2610.m` (sorted, 11-point running mean).
+
+    Parameters
+    ----------
+    SA, CT, theta : array (nz, ncast)
+        1 m profiles, depth increasing down the first axis.
+
+    Returns
+    -------
+    N2, dTdz : ndarray (nz, ncast)
+        s^-2, K/m (positive warmer above).
+    """
+    sig3 = gsw.rho(SA, CT, 3000) - 1000
+    N2 = np.full(sig3.shape, np.nan)
+    dT = np.full(sig3.shape, np.nan)
+    for i in range(sig3.shape[1]):
+        s, th = sig3[:, i].copy(), theta[:, i].copy()
+        ok = np.isfinite(s) & np.isfinite(th)
+        if ok.sum() < 20:
+            continue
+        s[ok] = np.sort(s[ok])
+        th[ok] = np.sort(th[ok])[::-1]
+        ss = pd.Series(s).rolling(11, center=True, min_periods=1).mean().to_numpy()
+        tt = pd.Series(th).rolling(11, center=True, min_periods=1).mean().to_numpy()
+        N2[:, i] = g0 / (1000 + ss) * _matlab_gradient(ss)
+        dT[:, i] = -_matlab_gradient(tt)
+        N2[~ok, i] = np.nan
+        dT[~ok, i] = np.nan
+    return N2, dT
+
+
+def background_fit40(SA, CT, theta, depth, half=20.0, min_pts=20, min_ok=50, g0=9.81):
+    """N2 and dtheta/dz from 40 m linear fits, `minnow_chi_product_RR2610.m`."""
+    sig3 = gsw.rho(SA, CT, 3000) - 1000
+    N2 = np.full(sig3.shape, np.nan)
+    dT = np.full(sig3.shape, np.nan)
+    depth = np.asarray(depth, dtype=float)
+    for i in range(sig3.shape[1]):
+        s, th = sig3[:, i], theta[:, i]
+        ok = np.isfinite(s) & np.isfinite(th)
+        if ok.sum() < min_ok:
+            continue
+        zz, ss, tt = depth[ok], np.sort(s[ok]), np.sort(th[ok])[::-1]
+        a1 = np.full(zz.size, np.nan)
+        a2 = np.full(zz.size, np.nan)
+        for j in range(zz.size):
+            q = np.abs(zz - zz[j]) <= half
+            if q.sum() < min_pts:
+                continue
+            a1[j] = np.polyfit(zz[q], ss[q], 1)[0]
+            a2[j] = -np.polyfit(zz[q], tt[q], 1)[0]
+        N2[ok, i] = g0 / (1000 + ss) * a1
+        dT[ok, i] = a2
+    return N2, dT
+
+
+def _matlab_gradient(x):
+    """Matlab `gradient` with unit spacing; NaN propagates as in Matlab."""
+    g = np.empty_like(x)
+    g[1:-1] = (x[2:] - x[:-2]) / 2
+    g[0] = x[1] - x[0]
+    g[-1] = x[-1] - x[-2]
+    return g
+
+
+def viscosity_rr2610(T):
+    """m^2/s, the deep-water fit of `minnow_chi_RR2610.m` (S ~ 34.6, ~3000 dbar)."""
+    return 1e-6 * (1.792747 - 0.052126 * T + 0.0005918 * T**2) * 1.02
+
+
+def _fmax(a, floor, matlab):
+    return np.fmax(a, floor) if matlab else np.maximum(a, floor)
+
+
+def segment_chi(Phi, f, fs, U, N2, dTdz, nu, params=None, noise=None):
+    """Chi and its pieces for every segment of one thermistor.
+
+    Parameters
+    ----------
+    Phi : array (nf, nseg)
+        `spectra.welch_dtdt` output.
+    f : array
+        Hz.
+    U : array (nseg)
+        m/s, segment speed (abs W), floored at `U_min`.
+    N2, dTdz, nu : array (nseg)
+        Background at the segment.
+    noise : array (nf), optional
+        Noise spectrum in the frequency domain, uncorrected. Default the
+        `noise_q` percentile of `Phi`.
+
+    Returns
+    -------
+    dict of ndarray (nseg)
+        chi, chi_obs, var_Tz, var_Tz_lowk, F, kB, k1, kc, kB_fit, eps_B,
+        chi_B, chi_tau<...> for the sensitivity tau0 values, lowsnr_test,
+        noise (nf).
+    """
+    p = params or MinnowChiParams.rr2610()
+    Phi = np.asarray(Phi, dtype=float)
+    nf, nseg = Phi.shape
+    noisef = spectra.noise_percentile(Phi, p.noise_q) if noise is None else np.asarray(noise, float)
+    U = np.maximum(np.asarray(U, dtype=float), p.U_min)
+    kk = f[:, None] / U[None, :]
+    D = p.D
+    aK = p.aK
+    out = {"noise": noisef}
+    for it, tau0 in enumerate(p.tau0s):
+        H = spectra.transfer(f, fs, U, tau0, p.tau_exp, p.fp07_model)
+        Pk = Phi / H / U[None, :]
+        Nk = noisef[:, None] / H / U[None, :]
+        if it == 0:
+            good = Phi > p.snr_cut * noisef[:, None]
+            bad2 = ~good & np.vstack([~good[1:], np.ones((1, nseg), bool)])
+            bad2[f > p.fmax, :] = True
+            bad2[kk < p.kmin_cut] = False
+            first = np.argmax(bad2, axis=0)  # 0-based first bad bin (0 if none)
+            ic = np.maximum(first - 1, 1)  # 0-based last good bin, at least the 1 Hz bin
+            kc = kk[ic, np.arange(nseg)]
+            k1 = kk[1, :]
+            msk = (np.arange(nf)[:, None] >= 1) & (np.arange(nf)[:, None] <= ic[None, :])
+        dk = f[1] / U
+        vobs = np.sum((Pk - Nk) * msk, axis=0) * dk
+        chio = 6 * D * vobs
+        chi = chio.copy()
+        ok = chio > 0
+        mx = p.matlab_nan_max
+        for _ in range(p.n_iter):
+            e = _fmax(N2 * chi / (2 * p.gamma * _fmax(dTdz, p.grad_floor, mx) ** 2), p.eps_floor, mx)
+            kB = (e / nu / D**2) ** 0.25 / (2 * np.pi)
+            Fr = kfrac(kc / kB, aK) - kfrac(k1 / kB, aK)
+            Fr = _fmax(Fr, p.F_min, mx)
+            if not mx:
+                Fr = np.where(np.isfinite(Fr), Fr, 1.0)
+            chi = chio / Fr
+        chi[~ok] = np.nan
+        if it == 0:
+            out.update(chi=chi, chi_obs=chio, var_Tz=vobs, F=Fr, kB=kB, k1=k1, kc=kc)
+            out["var_Tz_lowk"] = np.sum((Pk - Nk) * (msk & (kk <= 3)), axis=0) * dk
+            out.update(_mle(Pk, Nk, kk, msk, kc, k1, chio, nu, p))
+        else:
+            out[f"chi_tau{round(tau0 * 1e3):03d}"] = chi
+    # kc < 3 k1 on bin indices: kc / k1 = ic exactly, and the float test at kc = 3 k1 is decided by the
+    # last bit of U (RR2610: 0.65 % of segments, Matlab flagged 26 % of them)
+    out["lowsnr_test"] = (ic < 3) | ~(out["chi_obs"] > 0)
+    out["ic"] = ic
+    out["noenv"] = ~(np.isfinite(N2) & np.isfinite(dTdz))
+    return out
+
+
+def _mle(Pk, Nk, kk, msk, kc, k1, chio, nu, p):
+    """Kraichnan MLE fit of kB (Ruddick et al. 2000), model + noise."""
+    nseg = Pk.shape[1]
+    aK, D = p.aK, p.D
+    Lk = np.full(nseg, -np.inf)
+    kBfit = np.full(nseg, np.nan)
+    chiB = np.full(nseg, np.nan)
+    for g in np.logspace(np.log10(p.kB_grid[0]), np.log10(p.kB_grid[1]), int(p.kB_grid[2])):
+        Fg = kfrac(kc / g, aK) - kfrac(k1 / g, aK)
+        cg = np.maximum(chio, 0) / np.maximum(Fg, 1e-3)
+        y = kk / g
+        Sk = (cg / (6 * D))[None, :] * (aK**2 / g) * y * np.exp(-aK * y)
+        mod = Sk + Nk
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ll = -np.nansum(msk * (np.log(mod) + Pk / mod), axis=0) * p.mle_dof / 2
+        b = ll > Lk
+        Lk[b] = ll[b]
+        kBfit[b] = g
+        chiB[b] = cg[b]
+    return {"kB_fit": kBfit, "eps_B": (2 * np.pi * kBfit) ** 4 * nu * D**2, "chi_B": chiB}
+
+
+def flags(Wmin, Wprev, Um, res, N2, dTdz, spike, params=None):
+    """Flag bits of `minnow_chi_RR2610.m`, plus 64 for no environment."""
+    p = params or MinnowChiParams.rr2610()
+    with np.errstate(invalid="ignore"):
+        fl = (
+            FLAG_SLOW * (Wmin < p.slow_w)
+            + FLAG_DECEL * (Wprev - Um > p.decel_dw)
+            + FLAG_LOWSNR * res["lowsnr_test"]
+            + FLAG_F * (res["F"] < p.f_flag)
+            + FLAG_GRAD * ~((np.abs(dTdz) >= p.grad_min) & (N2 >= p.n2_min))
+            + FLAG_SPIKE * spike
+        )
+        if not p.matlab_nan_max:
+            fl = fl + FLAG_NOENV * res["noenv"]
+    return fl.astype(np.uint8)
+
+
+def unit_segments(unit, fit, cals, env, casts, background, params=None, depth=None, channels=("t1", "t2"),
+                  testmode=None, phase=0, noise=None):
+    """Chi table of one unit, every thermistor and segment.
+
+    Parameters
+    ----------
+    unit : xr.Dataset
+        `load.read_unit` output.
+    fit : dict
+        `align` fit (c0, drift, t0, dz).
+    cals : dict
+        Channel -> `calibrate.Calibration`.
+    env : dict
+        `environment` output.
+    casts : pandas.DataFrame
+        `tstart`, `tstop` (datetime64, CTD clock), `dirn` (+1 down), `hbot`
+        (m, bottom depth; NaN if unknown).
+    background : tuple (N2, dTdz)
+        Arrays (nz, ncast) on the depth grid `depth`, columns in `casts` order.
+    depth : array
+        m, depth grid of `background`. Default 0, 1, 2, ... m.
+    testmode : int, optional
+        Process only this many segments from the middle of the record.
+    phase : int
+        Segment grid offset, samples (`spectra.segment_starts`).
+    noise : dict, optional
+        Channel -> noise spectrum (frequency domain, uncorrected). Default the
+        `noise_q` percentile of this record's segments.
+
+    Returns
+    -------
+    table : pandas.DataFrame
+        One row per segment and thermistor: time (datetime64, CTD clock), z,
+        hab, W, Wmin, Wprev, dirn, cast (0-based row of `casts`), sensor,
+        chi and pieces, eps_chi, N2, dTdz, nu, T, flag, seg_start.
+    info : dict
+        `f` (Hz), `fs`, `noise` (channel -> noise spectrum, frequency domain).
+    """
+    p = params or MinnowChiParams.rr2610()
+    ts = align.seconds(align.ctd_clock(unit.time.values, fit))
+    fs = float(unit.attrs["fs"])
+    st, prof = spectra.segment_starts(ts, casts, p.L, p.step, phase)
+    if testmode:
+        mid = st.size // 2
+        st = st[mid : mid + testmode]
+    half = p.L // 2
+    tm = ts[st + half]
+    tc, W, zf = env["tc"], env["W"], env["zf"]
+    Wm = np.interp(tm, tc, W, left=np.nan, right=np.nan)
+    Um = np.abs(Wm)
+    Wmin = np.min(np.abs(np.interp(ts[st][:, None] + np.arange(0, 2.0001, 0.25), tc, W)), axis=1)
+    Wprev = np.max(np.abs(np.interp(tm[:, None] - np.arange(2, 6.0001, 0.5), tc, W)), axis=1)
+    zc = np.interp(tm, tc, zf) - fit["dz"]
+    cast = prof[st + half]
+    hbot = casts["hbot"].to_numpy(dtype=float) if "hbot" in casts else np.full(len(casts), np.nan)
+    hab = hbot[cast] - zc
+    dirn = casts["dirn"].to_numpy()[cast]
+    N2g, dTg = background
+    depth = np.arange(N2g.shape[0], dtype=float) if depth is None else np.asarray(depth, float)
+    zi = np.clip(np.round(zc - depth[0]).astype(int), 0, depth.size - 1)  # Matlab round(zc) + 1 on a 0, 1, 2 grid
+    N2 = N2g[zi, cast]
+    dTdz = dTg[zi, cast]
+    Tz = np.interp(tm, tc, env["T"])
+    if not p.nu_rr2610:
+        raise NotImplementedError("gsw viscosity is task 6 of the minnow plan; use nu_rr2610=True")
+    nu = viscosity_rr2610(Tz)
+    rows, info = [], {"fs": fs, "noise": {}}
+    for v, ch in enumerate(channels, start=1):
+        T = cals[ch](unit[ch].values)
+        f, Phi, spike = spectra.welch_dtdt(T, st, fs, p.L, p.nw, p.nov, spike_k=p.spike_k)
+        res = segment_chi(Phi, f, fs, Um, N2, dTdz, nu, p, noise=None if noise is None else noise[ch])
+        fl = flags(Wmin, Wprev, Um, res, N2, dTdz, spike, p)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            eps_chi = N2 * res["chi"] / (2 * p.gamma * dTdz**2)
+        eps_chi[(fl & FLAG_GRAD) > 0] = np.nan
+        tbl = {
+            "time": (np.round(tm * 1e9).astype("int64")).astype("datetime64[ns]"),
+            "z": zc, "hab": hab, "W": Wm, "Wmin": Wmin, "Wprev": Wprev, "dirn": dirn, "cast": cast,
+            "sensor": v, "eps_chi": eps_chi, "N2": N2, "dTdz": dTdz, "nu": nu, "T": Tz, "flag": fl,
+            "seg_start": st,
+        }
+        tbl.update({k: val for k, val in res.items() if k not in ("noise", "lowsnr_test", "noenv", "ic")})
+        rows.append(pd.DataFrame(tbl))
+        info["noise"][ch] = res["noise"]
+        info["f"] = f
+    return pd.concat(rows, ignore_index=True), info
