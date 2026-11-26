@@ -89,3 +89,16 @@ def test_window_lags_match_matlab_on_sample_hours():
         dp = prep["dp"]
         assert np.nanmedian(dp[dp > 0.3]) == pytest.approx(a["Wd"], abs=1e-3)
         assert np.nanmedian(-dp[dp < -0.3]) == pytest.approx(a["Wu"], abs=1e-3)
+
+
+def test_fixed_drift_recovers_offset_and_height():
+    ctd, unit = _synthetic(1.3, c0=-0.6, drift=0.0)
+    fit = align.align(ctd, unit, params=align.AlignParams(fit_drift=False))
+    assert fit["drift"] == 0.0
+    assert fit["c0"] == pytest.approx(-0.6, abs=0.05)
+    assert fit["dz"] == pytest.approx(1.3, abs=0.1)
+
+
+def test_params_reject_zero_iterations():
+    with pytest.raises(ValueError):
+        align.AlignParams(n_iter=0)

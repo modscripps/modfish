@@ -49,6 +49,10 @@ class AlignParams:
         scaled MADs from the previous fit.
     ctd_gap : float
         s, CTD scan steps above this break the record for filtering.
+    fit_drift : bool
+        Fit the clock drift. Over a few hours the drift is not resolved
+        (DY203 station B, 6 h: -1.8 and +0.9 s/day for the two units, against
+        0.06 s/day over the 41 h RR2610 tow); False fixes it at 0.
     """
 
     window: float = 3600.0
@@ -61,6 +65,7 @@ class AlignParams:
     n_iter: int = 2
     mad_k: float = 3.0
     ctd_gap: float = 0.2
+    fit_drift: bool = True
 
     def __post_init__(self):
         if self.n_iter < 1:
@@ -249,9 +254,12 @@ def fit_lags(lagtab, Wd, Wu, t0, params=None):
         np.c_[np.ones(tu.size), tu, np.full(tu.size, -1 / Wu)],
     ]
     y = np.r_[lt.lag_down[gd].to_numpy(), lt.lag_up[gu].to_numpy()]
+    cols = [0, 1, 2] if params.fit_drift else [0, 2]
     keep = np.ones(y.size, bool)
     for _ in range(params.n_iter):
-        q = np.linalg.lstsq(G[keep], y[keep], rcond=None)[0]
+        qc = np.linalg.lstsq(G[keep][:, cols], y[keep], rcond=None)[0]
+        q = np.zeros(3)
+        q[cols] = qc
         r = y - G @ q
         rk = r[keep]
         keep = np.abs(r) < params.mad_k * 1.4826 * np.median(np.abs(rk - np.median(rk)))

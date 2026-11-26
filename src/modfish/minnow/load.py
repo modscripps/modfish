@@ -13,9 +13,9 @@ from pathlib import Path
 import numpy as np
 import xarray as xr
 
+from modfish.modraw.efe import decode_efe4
 from modfish.modraw.framer import frame
 from modfish.modraw.header import parse_som3
-from modfish.modraw.reader import read
 
 log = logging.getLogger(__name__)
 
@@ -29,20 +29,24 @@ def find_files(folder, pattern=FILE_PATTERN):
     return sorted(Path(folder).glob(pattern))
 
 
+def _setup_from(packets):
+    som3 = next((p for p in packets if p.tag == "SOM3"), None)
+    return None if som3 is None else parse_som3(som3.payload)
+
+
 def channel_setup(file):
     """EFE channel setup (`parse_som3`) from the first `$SOM3` frame of a file."""
-    packets, _ = frame(Path(file).read_bytes())
-    som3 = next((p for p in packets if p.tag == "SOM3"), None)
-    if som3 is None:
+    setup = _setup_from(frame(Path(file).read_bytes())[0])
+    if setup is None:
         raise ValueError(f"no $SOM3 frame in {file}")
-    return parse_som3(som3.payload)
+    return setup
 
 
 def _seconds(t):
     return (t - np.datetime64("1970-01-01", "ns")).astype("int64") * 1e-9
 
 
-def read_unit(files, channels=("t1", "t2"), name=None, min_gap=0.1):
+def read_unit(files, channels=("t1", "t2"), name=None, min_gap=0.1, setup=None):
     """Concatenate one unit's EFE4 channels on a fitted sample time.
 
     Parameters
@@ -58,6 +62,12 @@ def read_unit(files, channels=("t1", "t2"), name=None, min_gap=0.1):
         s, timestamp steps longer than this split the record into runs that
         are fitted separately. RR2610 has no gap above 0.1 s, so its record is
         one run, as in Matlab's single fit.
+    setup : dict, optional
+        EFE channel setup (`channel_setup` of the deployment's first file).
+        The RR2610 firmware writes a `$SOM3` frame into every file. The DY203
+        firmware (Jan 2026) writes it only into `modsom_0`, so a subset of
+        later files needs `setup` passed in. Default: the first `$SOM3` frame
+        found in `files`, applied to all of them.
 
     Returns
     -------
@@ -69,17 +79,28 @@ def read_unit(files, channels=("t1", "t2"), name=None, min_gap=0.1):
         `align.log` reports it), `n_runs`, `n_duplicates`, `files`, and per
         channel `adc_conf_<ch>`, `full_range_<ch>` to recover counts.
     """
-    pieces, used, setup = [], [], None
+    framed = []
     for f in sorted(Path(f) for f in files):
+        packets, _ = frame(f.read_bytes())
+        framed.append((f, packets))
+        if setup is None:
+            setup = _setup_from(packets)
+    if setup is None:
+        raise ValueError("no $SOM3 channel setup in these files; pass setup=channel_setup(<first file>)")
+    missing = [c for c in channels if c not in setup["channels"]]
+    if missing:
+        raise ValueError(f"channels {missing} not in the EFE setup {setup['channels']}")
+    pieces, used = [], []
+    for f, packets in framed:
+        efe4 = [p for p in packets if p.tag == "EFE4"]
         try:
-            efe = read(f)["efe"].dataset
-        except (KeyError, ValueError) as err:
+            efe = decode_efe4(efe4, setup)
+        except ValueError as err:
             log.warning("skipping %s: %s", f, err)
             continue
-        if setup is None:
-            setup = channel_setup(f)
         pieces.append(efe[list(channels)])
         used.append(f.name)
+    del framed
     if not pieces:
         raise ValueError("no file with EFE4 data")
     ds = xr.concat(pieces, dim="time")

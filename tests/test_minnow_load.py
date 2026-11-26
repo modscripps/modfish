@@ -69,3 +69,22 @@ def test_rr2610_hour_rate_matches_matlab():
         ds = load.read_unit(files)
         assert ds.attrs["fs"] == pytest.approx(ref.align()[i]["fs"], abs=5e-4)
         assert ds.attrs["n_runs"] == 1
+
+
+def test_setup_from_another_file(excerpt, unit, tmp_path):
+    """DY203 firmware writes $SOM3 only into modsom_0; later files need its setup."""
+    from modfish.modraw.framer import frame
+    from modraw_frames import reframe
+
+    packets, _ = frame(excerpt.read_bytes())
+    stripped = tmp_path / "modsom_1.modraw"
+    stripped.write_bytes(reframe([p for p in packets if p.tag != "SOM3"]))
+    with pytest.raises(ValueError, match="no \\$SOM3"):
+        load.read_unit([stripped])
+    ds = load.read_unit([stripped], setup=load.channel_setup(excerpt))
+    np.testing.assert_array_equal(ds.t1.values, unit.t1.values)
+
+
+def test_unknown_channel_raises(excerpt):
+    with pytest.raises(ValueError, match="not in the EFE setup"):
+        load.read_unit([excerpt], channels=("t1", "s1"))
