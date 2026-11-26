@@ -51,6 +51,9 @@ Implementation choices that differ from Matlab independent of the presets. Add a
 | read | own `$EFE4` parser, counts | `modfish.modraw.read`, volts (float64), counts recovered exactly with `minnow.load.counts` from the `$SOM3` `adc_conf` and `full_range` | none: counts are integers, `test_counts_are_exact` |
 | sample time | one linear fit of time against sample index over the whole record | one fit per gap-free run (`min_gap` 0.1 s) | none on RR2610, which has one run (`read.log`: no gaps > 0.1 s). A gap would otherwise bend the whole fit |
 | duplicates | sort, `unique` keeps the first | same | none |
+| lag search | ±6 s around a trial lag of 2 s | `AlignParams()` default ±60 s around 0 for unsynced JC299 clocks; `AlignParams.rr2610()` gives ±6 s around 2 s | none in `rr2610` mode |
+| cross-correlation | `xcorr(a, b, maxlag)` | FFT, same definition `sum a(n+lag) b(n)`, same normalization and parabolic peak | none, `test_xcorr_peak_recovers_shift` and the window comparison |
+| filtering | `filtfilt` (pad 3 (nfilt − 1), odd reflection, Matlab initial conditions) | `scipy.signal.filtfilt` with the same pad length and type | differences confined to a few samples at record ends |
 
 ## Validation log
 
@@ -58,4 +61,7 @@ Implementation choices that differ from Matlab independent of the presets. Add a
 |---|---|---|---|
 | 2026-11-26 | reader | `modsom_00010` both units | fs 325.5203 / 325.5198 Hz (Matlab `align.log`: 325.5203 / 325.5198), 0 bad blocks |
 | 2026-11-26 | task 2, `load.read_unit` | `modsom_00010` both units | fs 325.5203 / 325.5198 Hz, equal to the whole-tow Matlab fit to 4 decimals. Timestamp residual 0.29 ms rms for the hour, against 4.2 / 1.3 ms for the 41 h Matlab fit (`align.log`): over the whole tow the SOM millisecond clock wanders against the ADC sample clock. Re-check the residual on a full JC299 record; if it exceeds a few ms, a piecewise fit would be needed for the chi segment times |
+| 2026-11-26 | task 3, `align.fit_lags` | Matlab `A(u).lagtab`, `Wd`, `Wu`, `t0` | c0, drift, dz, lag rms and kept-lag count reproduced to 1e-9 for both units |
+| 2026-11-26 | task 3, `align.window_lags` | Matthew's `ctd24` + minnow1 `modsom_00009`–`00010` (window 5), minnow2 `00010`–`00011` (window 6) | minnow1 lag down/up +1.6189 / +1.8183 s (Matlab +1.623 / +1.822), minnow2 +1.7176 / −1.6526 s (+1.719 / −1.655). r equal to 3 decimals. All four 2–4 ms below Matlab, within the SOM timestamp wander of the 41 h Matlab time fit. Wd, Wu equal to 1e-3 |
+| 2026-11-26 | task 3, sensitivity | minnow2 window 6 downcast, one hour of minnow data only (98 % window coverage) | lag +2.12 s against Matlab +1.72 s. The correlation is flat: abs(cc) 0.185 at 2.12 s, 0.179 at 1.72 s. Minnow2 trails in the wake on downcasts, so its dT/dt correlates worst (median r −0.17). With full coverage the port matches. **At sea:** trailing-direction lags of a unit are uncertain by ~0.4 s per window. On short stations (CTD_B, one cast) few windows constrain c0 and dz; check the leading-direction lags alone and the lag table, not only the fit |
 | 2026-11-26 | quick lag check | `modsom_00010` + CTD hex `10_24_2026_08_11` via ctdproc | lag down/up minnow1 +1.54 / +1.79 s, minnow2 +2.00 / −1.75 s. Matlab tow medians +1.66 / +1.86, +2.11 / −1.66 |
