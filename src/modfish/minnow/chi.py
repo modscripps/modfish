@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 from scipy.signal import butter
 
-from modfish.minnow import align, spectra
+from modfish.minnow import align, noise as mnoise, spectra
 
 FLAG_SLOW = 1  # Wmin < slow_w anywhere in the segment
 FLAG_DECEL = 2  # abs(W) 2-6 s earlier exceeds abs(W) now by > decel_dw
@@ -65,8 +65,20 @@ class MinnowChiParams:
         Matlab `max(NaN, floor)` returns the floor. True reproduces that:
         a NaN N2 or dTdz becomes the eps or gradient floor, F drops to its
         floor and chi = chi_obs / F_min. False: F = 1 there, flag 64.
+    noise_estimator : str
+        "p5": the `noise_q` percentile of the segment spectra, as in Matlab.
+        "mean": that percentile scaled to the mean noise, with the low-f min
+        rule (`modfish.minnow.noise.record_noise`).
     noise_q : float
-        Percentile of the segment spectra taken as the noise.
+        Percentile of the segment spectra.
+    noise_band : tuple
+        Hz, pure-noise bins for nu and the low-f alternatives ("mean").
+    noise_nu : float or None
+        Fixed degrees of freedom per bin. None measures it in `noise_band`.
+    noise_pair : bool
+        "mean": use the (t1 - t2)/sqrt(2) spectrum of quiet segments as the
+        low-f alternative when both thermistors are processed. Otherwise, or
+        with one thermistor, the fitted count-noise shape.
     kB_grid : tuple
         cpm, (min, max, n) log-spaced kB of the MLE fit.
     mle_dof : float
@@ -97,7 +109,11 @@ class MinnowChiParams:
     eps_floor: float = 1e-12
     grad_floor: float = 2e-5
     matlab_nan_max: bool = True
+    noise_estimator: str = "p5"
     noise_q: float = 5.0
+    noise_band: tuple = (60.0, 140.0)
+    noise_nu: float | None = None
+    noise_pair: bool = True
     kB_grid: tuple = (5.0, 600.0, 60)
     mle_dof: float = 6.0
     slow_w: float = 0.4
@@ -112,6 +128,11 @@ class MinnowChiParams:
     def rr2610(cls):
         """Settings of `minnow_chi_RR2610.m`."""
         return cls()
+
+    @classmethod
+    def default(cls):
+        """modfish defaults: the RR2610 settings with the review corrections (`minnow_validation_notes.md`)."""
+        return cls(noise_estimator="mean", matlab_nan_max=False)
 
     @property
     def aK(self):
@@ -249,9 +270,9 @@ def segment_chi(Phi, f, fs, U, N2, dTdz, nu, params=None, noise=None):
         m/s, segment speed (abs W), floored at `U_min`.
     N2, dTdz, nu : array (nseg)
         Background at the segment.
-    noise : array (nf), optional
-        Noise spectrum in the frequency domain, uncorrected. Default the
-        `noise_q` percentile of `Phi`.
+    noise : array (nf) or noise.RecordNoise, optional
+        Noise spectrum in the frequency domain, uncorrected. Default
+        `noise.record_noise` of `Phi` with `noise_estimator` (no pair).
 
     Returns
     -------
@@ -263,7 +284,9 @@ def segment_chi(Phi, f, fs, U, N2, dTdz, nu, params=None, noise=None):
     p = params or MinnowChiParams.rr2610()
     Phi = np.asarray(Phi, dtype=float)
     nf, nseg = Phi.shape
-    noisef = spectra.noise_percentile(Phi, p.noise_q) if noise is None else np.asarray(noise, float)
+    if noise is None:
+        noise = mnoise.record_noise(Phi, f, fs, p.noise_estimator, p.noise_q, p.noise_band, p.noise_nu)
+    noisef = np.asarray(noise.n if isinstance(noise, mnoise.RecordNoise) else noise, dtype=float)
     U = np.maximum(np.asarray(U, dtype=float), p.U_min)
     kk = f[:, None] / U[None, :]
     D = p.D
@@ -377,8 +400,9 @@ def unit_segments(unit, fit, cals, env, casts, background, params=None, depth=No
     phase : int
         Segment grid offset, samples (`spectra.segment_starts`).
     noise : dict, optional
-        Channel -> noise spectrum (frequency domain, uncorrected). Default the
-        `noise_q` percentile of this record's segments.
+        Channel -> noise spectrum (frequency domain, uncorrected) or
+        `noise.RecordNoise`. Default `noise.record_noise` of this record's
+        segments with `noise_estimator`.
 
     Returns
     -------
@@ -387,7 +411,8 @@ def unit_segments(unit, fit, cals, env, casts, background, params=None, depth=No
         hab, W, Wmin, Wprev, dirn, cast (0-based row of `casts`), sensor,
         chi and pieces, eps_chi, N2, dTdz, nu, T, flag, seg_start.
     info : dict
-        `f` (Hz), `fs`, `noise` (channel -> noise spectrum, frequency domain).
+        `f` (Hz), `fs`, `noise` (channel -> noise spectrum, frequency domain),
+        `noise_record` (channel -> `noise.RecordNoise`, when estimated here).
     """
     p = params or MinnowChiParams.rr2610()
     ts = align.seconds(align.ctd_clock(unit.time.values, fit))
@@ -417,12 +442,17 @@ def unit_segments(unit, fit, cals, env, casts, background, params=None, depth=No
     if not p.nu_rr2610:
         raise NotImplementedError("gsw viscosity is task 6 of the minnow plan; use nu_rr2610=True")
     nu = viscosity_rr2610(Tz)
-    rows, info = [], {"fs": fs, "noise": {}}
+    rows, info = [], {"fs": fs, "noise": {}, "noise_record": {}}
+    T, Phi, spike = {}, {}, {}
+    for ch in channels:
+        T[ch] = cals[ch](unit[ch].values)
+        f, Phi[ch], spike[ch] = spectra.welch_dtdt(T[ch], st, fs, p.L, p.nw, p.nov, spike_k=p.spike_k)
+    if noise is None:
+        noise = _record_noises(T, Phi, f, fs, st, p)
+        info["noise_record"] = noise
     for v, ch in enumerate(channels, start=1):
-        T = cals[ch](unit[ch].values)
-        f, Phi, spike = spectra.welch_dtdt(T, st, fs, p.L, p.nw, p.nov, spike_k=p.spike_k)
-        res = segment_chi(Phi, f, fs, Um, N2, dTdz, nu, p, noise=None if noise is None else noise[ch])
-        fl = flags(Wmin, Wprev, Um, res, N2, dTdz, spike, p)
+        res = segment_chi(Phi[ch], f, fs, Um, N2, dTdz, nu, p, noise=noise[ch])
+        fl = flags(Wmin, Wprev, Um, res, N2, dTdz, spike[ch], p)
         with np.errstate(divide="ignore", invalid="ignore"):
             eps_chi = N2 * res["chi"] / (2 * p.gamma * dTdz**2)
         eps_chi[(fl & FLAG_GRAD) > 0] = np.nan
@@ -437,3 +467,15 @@ def unit_segments(unit, fit, cals, env, casts, background, params=None, depth=No
         info["noise"][ch] = res["noise"]
         info["f"] = f
     return pd.concat(rows, ignore_index=True), info
+
+
+def _record_noises(T, Phi, f, fs, st, p):
+    """Channel -> `noise.RecordNoise`, with the t1 - t2 difference spectrum when a pair is processed."""
+    kw = dict(estimator=p.noise_estimator, q=p.noise_q, band=p.noise_band, nu=p.noise_nu)
+    pair = p.noise_estimator == "mean" and p.noise_pair and {"t1", "t2"} <= set(T)
+    if not pair:
+        return {ch: mnoise.record_noise(Phi[ch], f, fs, **kw) for ch in T}
+    _, Pd, _ = spectra.welch_dtdt((T["t1"] - T["t2"]) / np.sqrt(2), st, fs, p.L, p.nw, p.nov, spike_k=p.spike_k)
+    other = {"t1": "t2", "t2": "t1"}
+    return {ch: mnoise.record_noise(Phi[ch], f, fs, diff=Pd, other=Phi[other[ch]] if ch in other else None, **kw)
+            if ch in other else mnoise.record_noise(Phi[ch], f, fs, **kw) for ch in T}
