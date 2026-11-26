@@ -48,11 +48,14 @@ Implementation choices that differ from Matlab independent of the presets. Add a
 
 | stage | Matlab | modfish | effect on `rr2610` result |
 |---|---|---|---|
-| read | own `$EFE4` parser, counts | `modfish.modraw.read`, volts, counts recovered from `parse_som3` `adc_conf` and `full_range` | none expected, check in task 2 |
+| read | own `$EFE4` parser, counts | `modfish.modraw.read`, volts (float64), counts recovered exactly with `minnow.load.counts` from the `$SOM3` `adc_conf` and `full_range` | none: counts are integers, `test_counts_are_exact` |
+| sample time | one linear fit of time against sample index over the whole record | one fit per gap-free run (`min_gap` 0.1 s) | none on RR2610, which has one run (`read.log`: no gaps > 0.1 s). A gap would otherwise bend the whole fit |
+| duplicates | sort, `unique` keeps the first | same | none |
 
 ## Validation log
 
 | date | task | data | result |
 |---|---|---|---|
 | 2026-11-26 | reader | `modsom_00010` both units | fs 325.5203 / 325.5198 Hz (Matlab `align.log`: 325.5203 / 325.5198), 0 bad blocks |
+| 2026-11-26 | task 2, `load.read_unit` | `modsom_00010` both units | fs 325.5203 / 325.5198 Hz, equal to the whole-tow Matlab fit to 4 decimals. Timestamp residual 0.29 ms rms for the hour, against 4.2 / 1.3 ms for the 41 h Matlab fit (`align.log`): over the whole tow the SOM millisecond clock wanders against the ADC sample clock. Re-check the residual on a full JC299 record; if it exceeds a few ms, a piecewise fit would be needed for the chi segment times |
 | 2026-11-26 | quick lag check | `modsom_00010` + CTD hex `10_24_2026_08_11` via ctdproc | lag down/up minnow1 +1.54 / +1.79 s, minnow2 +2.00 / −1.75 s. Matlab tow medians +1.66 / +1.86, +2.11 / −1.66 |
