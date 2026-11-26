@@ -63,8 +63,14 @@ class MinnowChiParams:
         K/m, floor on dTdz inside the iteration.
     matlab_nan_max : bool
         Matlab `max(NaN, floor)` returns the floor. True reproduces that:
-        a NaN N2 or dTdz becomes the eps or gradient floor, F drops to its
-        floor and chi = chi_obs / F_min. False: F = 1 there, flag 64.
+        a NaN N2 or dTdz, or N2 <= 0, puts eps at its floor (kB ~ 12 cpm) and
+        F at the Kraichnan fraction for that kB. False: F = 1 there, flag 64.
+    grad_for_F : str
+        Key of `background` (a dict) whose N2, dTdz enter the F iteration
+        and eps_chi: "run10" (Matlab) or "fit40" (the product's gradients).
+    F_band : str
+        Band of the Kraichnan fraction: "k1_kc" [k1, kc] (Matlab) or "bins"
+        [k1 - dk/2, kc + dk/2], the edges of the bins summed into chi_obs.
     noise_estimator : str
         "p5": the `noise_q` percentile of the segment spectra, as in Matlab.
         "mean": that percentile scaled to the mean noise, with the low-f min
@@ -86,8 +92,9 @@ class MinnowChiParams:
     slow_w, decel_dw, f_flag, grad_min, n2_min, spike_k : float
         Flag thresholds.
     nu_rr2610 : bool
-        Viscosity from the Matlab deep-water fit (x 1.02). False: gsw, from
-        CTD T, S, p at the segment (needs SA, p in the environment).
+        Viscosity from the Matlab deep-water fit (x 1.02). False:
+        `viscosity_seawater` from CTD T, SA, p at the segment (needs SA, p in
+        the environment).
     """
 
     L: int = 653
@@ -109,6 +116,8 @@ class MinnowChiParams:
     eps_floor: float = 1e-12
     grad_floor: float = 2e-5
     matlab_nan_max: bool = True
+    grad_for_F: str = "run10"
+    F_band: str = "k1_kc"
     noise_estimator: str = "p5"
     noise_q: float = 5.0
     noise_band: tuple = (60.0, 140.0)
@@ -132,7 +141,7 @@ class MinnowChiParams:
     @classmethod
     def default(cls):
         """modfish defaults: the RR2610 settings with the review corrections (`minnow_validation_notes.md`)."""
-        return cls(noise_estimator="mean", matlab_nan_max=False)
+        return cls(noise_estimator="mean", matlab_nan_max=False, grad_for_F="fit40", F_band="bins", nu_rr2610=False)
 
     @property
     def aK(self):
@@ -253,6 +262,24 @@ def viscosity_rr2610(T):
     return 1e-6 * (1.792747 - 0.052126 * T + 0.0005918 * T**2) * 1.02
 
 
+def viscosity_seawater(T, SA, p):
+    """m^2/s, kinematic viscosity 1e-4 (17.91 - 0.5381 t + 0.00694 t^2 + 0.02305 S) / rho.
+
+    Same formula as `ctdchipod.seawater.viscosity`, with S = SA / 1.0047 and
+    rho = `gsw.rho_t_exact(SA, t, p)`. T in situ, degC.
+    """
+    T = np.asarray(T, dtype=float)
+    SA = np.asarray(SA, dtype=float)
+    return 1e-4 * (17.91 - 0.5381 * T + 0.00694 * T**2 + 0.02305 * SA / 1.0047) / gsw.rho_t_exact(SA, T, p)
+
+
+def select_background(background, params):
+    """(N2, dTdz) for the F iteration: `background[grad_for_F]` from a dict, a tuple as given."""
+    if isinstance(background, dict):
+        return background[params.grad_for_F]
+    return background
+
+
 def _fmax(a, floor, matlab):
     return np.fmax(a, floor) if matlab else np.maximum(a, floor)
 
@@ -287,6 +314,13 @@ def segment_chi(Phi, f, fs, U, N2, dTdz, nu, params=None, noise=None):
     if noise is None:
         noise = mnoise.record_noise(Phi, f, fs, p.noise_estimator, p.noise_q, p.noise_band, p.noise_nu)
     noisef = np.asarray(noise.n if isinstance(noise, mnoise.RecordNoise) else noise, dtype=float)
+    N2 = np.asarray(N2, dtype=float)
+    dTdz = np.asarray(dTdz, dtype=float)
+    noenv = ~(np.isfinite(N2) & np.isfinite(dTdz))
+    if not p.matlab_nan_max:  # N2 <= 0 has no Osborn-Cox eps either: same as NaN
+        with np.errstate(invalid="ignore"):
+            noenv |= N2 <= 0
+        N2 = np.where(noenv, np.nan, N2)
     U = np.maximum(np.asarray(U, dtype=float), p.U_min)
     kk = f[:, None] / U[None, :]
     D = p.D
@@ -305,6 +339,12 @@ def segment_chi(Phi, f, fs, U, N2, dTdz, nu, params=None, noise=None):
             ic = np.maximum(first - 1, 1)  # 0-based last good bin, at least the 1 Hz bin
             kc = kk[ic, np.arange(nseg)]
             k1 = kk[1, :]
+            if p.F_band == "bins":
+                kFlo, kFhi = k1 / 2, kc + k1 / 2  # bin spacing dk = k1
+            elif p.F_band == "k1_kc":
+                kFlo, kFhi = k1, kc
+            else:
+                raise ValueError(f"F_band {p.F_band!r}: use 'k1_kc' or 'bins'")
             msk = (np.arange(nf)[:, None] >= 1) & (np.arange(nf)[:, None] <= ic[None, :])
         dk = f[1] / U
         vobs = np.sum((Pk - Nk) * msk, axis=0) * dk
@@ -315,7 +355,7 @@ def segment_chi(Phi, f, fs, U, N2, dTdz, nu, params=None, noise=None):
         for _ in range(p.n_iter):
             e = _fmax(N2 * chi / (2 * p.gamma * _fmax(dTdz, p.grad_floor, mx) ** 2), p.eps_floor, mx)
             kB = (e / nu / D**2) ** 0.25 / (2 * np.pi)
-            Fr = kfrac(kc / kB, aK) - kfrac(k1 / kB, aK)
+            Fr = kfrac(kFhi / kB, aK) - kfrac(kFlo / kB, aK)
             Fr = _fmax(Fr, p.F_min, mx)
             if not mx:
                 Fr = np.where(np.isfinite(Fr), Fr, 1.0)
@@ -331,7 +371,7 @@ def segment_chi(Phi, f, fs, U, N2, dTdz, nu, params=None, noise=None):
     # last bit of U (RR2610: 0.65 % of segments, Matlab flagged 26 % of them)
     out["lowsnr_test"] = (ic < 3) | ~(out["chi_obs"] > 0)
     out["ic"] = ic
-    out["noenv"] = ~(np.isfinite(N2) & np.isfinite(dTdz))
+    out["noenv"] = noenv
     return out
 
 
@@ -391,8 +431,11 @@ def unit_segments(unit, fit, cals, env, casts, background, params=None, depth=No
     casts : pandas.DataFrame
         `tstart`, `tstop` (datetime64, CTD clock), `dirn` (+1 down), `hbot`
         (m, bottom depth; NaN if unknown).
-    background : tuple (N2, dTdz)
+    background : tuple (N2, dTdz) or dict of them
         Arrays (nz, ncast) on the depth grid `depth`, columns in `casts` order.
+        A dict is keyed by gradient name ("run10", "fit40"): `grad_for_F`
+        picks the one for F and eps_chi, and every entry is written to the
+        table as `N2_<name>`, `dTdz_<name>`. A tuple is used as given.
     depth : array
         m, depth grid of `background`. Default 0, 1, 2, ... m.
     testmode : int, optional
@@ -433,15 +476,22 @@ def unit_segments(unit, fit, cals, env, casts, background, params=None, depth=No
     hbot = casts["hbot"].to_numpy(dtype=float) if "hbot" in casts else np.full(len(casts), np.nan)
     hab = hbot[cast] - zc
     dirn = casts["dirn"].to_numpy()[cast]
-    N2g, dTg = background
+    N2g, dTg = select_background(background, p)
     depth = np.arange(N2g.shape[0], dtype=float) if depth is None else np.asarray(depth, float)
     zi = np.clip(np.round(zc - depth[0]).astype(int), 0, depth.size - 1)  # Matlab round(zc) + 1 on a 0, 1, 2 grid
     N2 = N2g[zi, cast]
     dTdz = dTg[zi, cast]
+    extra = {}
+    if isinstance(background, dict):
+        for name, (n2, dt) in background.items():
+            extra[f"N2_{name}"], extra[f"dTdz_{name}"] = n2[zi, cast], dt[zi, cast]
     Tz = np.interp(tm, tc, env["T"])
-    if not p.nu_rr2610:
-        raise NotImplementedError("gsw viscosity is task 6 of the minnow plan; use nu_rr2610=True")
-    nu = viscosity_rr2610(Tz)
+    if p.nu_rr2610:
+        nu = viscosity_rr2610(Tz)
+    else:
+        if "SA" not in env or "p" not in env:
+            raise ValueError("nu_rr2610=False needs SA and p in the environment (CTD)")
+        nu = viscosity_seawater(Tz, np.interp(tm, tc, env["SA"]), np.interp(tm, tc, env["p"]))
     rows, info = [], {"fs": fs, "noise": {}, "noise_record": {}}
     T, Phi, spike = {}, {}, {}
     for ch in channels:
@@ -455,12 +505,12 @@ def unit_segments(unit, fit, cals, env, casts, background, params=None, depth=No
         fl = flags(Wmin, Wprev, Um, res, N2, dTdz, spike[ch], p)
         with np.errstate(divide="ignore", invalid="ignore"):
             eps_chi = N2 * res["chi"] / (2 * p.gamma * dTdz**2)
-        eps_chi[(fl & FLAG_GRAD) > 0] = np.nan
+        eps_chi[((fl & FLAG_GRAD) > 0) | res["noenv"]] = np.nan
         tbl = {
             "time": (np.round(tm * 1e9).astype("int64")).astype("datetime64[ns]"),
             "z": zc, "hab": hab, "W": Wm, "Wmin": Wmin, "Wprev": Wprev, "dirn": dirn, "cast": cast,
             "sensor": v, "eps_chi": eps_chi, "N2": N2, "dTdz": dTdz, "nu": nu, "T": Tz, "flag": fl,
-            "seg_start": st,
+            "seg_start": st, **extra,
         }
         tbl.update({k: val for k, val in res.items() if k not in ("noise", "lowsnr_test", "noenv", "ic")})
         rows.append(pd.DataFrame(tbl))

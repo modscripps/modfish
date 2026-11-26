@@ -95,3 +95,51 @@ def test_background_run10_linear_profile():
     N2f, dTf = chi.background_fit40(SA[:, None], CT[:, None], theta[:, None], z)
     assert np.nanmedian(dTf) == pytest.approx(0.01, rel=1e-6)
     assert np.nanmedian(N2f) == pytest.approx(np.nanmedian(N2), rel=1e-2)  # sigma3 not exactly linear in theta
+
+
+def test_nonpositive_N2_is_no_environment_in_default():
+    f, Phi_f, U, _N2, dTdz, nu, _ = _kraichnan_case()
+    noise = np.full(f.size, Phi_f.max() * 1e-6)
+    Phi = (Phi_f + noise)[:, None]
+    args = (Phi, f, FS, np.array([U]), np.array([0.0]), np.array([dTdz]), np.array([nu]))
+    mat = chi.segment_chi(*args, chi.MinnowChiParams.rr2610(), noise=noise)
+    assert mat["kB"][0] == pytest.approx((1e-12 / nu / 1.4e-7**2) ** 0.25 / (2 * np.pi), rel=1e-9)  # eps floor
+    assert not mat["noenv"][0]
+    fixed = chi.segment_chi(*args, chi.MinnowChiParams(matlab_nan_max=False), noise=noise)
+    assert fixed["F"][0] == 1.0 and fixed["noenv"][0]
+
+
+@pytest.mark.parametrize("kB", [10.0, 15.0])
+def test_F_over_bin_edges_matches_rectangle_sum(kB):
+    """Few resolved bins: F over the summed bin edges recovers chi better than F over [k1, kc]."""
+    f, Phi_f, U, N2, dTdz, nu, _ = _kraichnan_case(kB=kB, U=0.6)
+    noise = np.full(f.size, Phi_f[1:].max() * 0.1)  # kc 4-6 bins up: [k1, kc] gives chi 17-35 % high
+    Phi = (Phi_f + noise)[:, None]
+    args = (Phi, f, FS, np.array([U]), np.array([N2]), np.array([dTdz]), np.array([nu]))
+    old = chi.segment_chi(*args, chi.MinnowChiParams(F_band="k1_kc"), noise=noise)
+    new = chi.segment_chi(*args, chi.MinnowChiParams(F_band="bins"), noise=noise)
+    assert 2 <= new["ic"][0] <= 8
+    assert abs(np.log(new["chi"][0] / 1e-8)) < abs(np.log(old["chi"][0] / 1e-8))
+    assert new["chi"][0] == pytest.approx(1e-8, rel=0.07)
+
+
+def test_viscosity_seawater():
+    nu = chi.viscosity_seawater(np.array([2.0, 15.0]), np.array([34.8, 35.5]), np.array([3000.0, 100.0]))
+    # 1e-4 (17.91 - 0.5381 t + 0.00694 t^2 + 0.02305 S) / rho, ctdchipod.seawater.viscosity
+    assert nu[0] == pytest.approx(chi.viscosity_rr2610(2.0), rel=0.03)
+    assert 1.1e-6 < nu[1] < 1.25e-6
+
+
+def test_background_selection():
+    a, b = (np.zeros((3, 1)), np.ones((3, 1))), (np.ones((3, 1)), np.zeros((3, 1)))
+    assert chi.select_background({"run10": a, "fit40": b}, chi.MinnowChiParams(grad_for_F="fit40")) is b
+    assert chi.select_background(a, chi.MinnowChiParams(grad_for_F="fit40")) is a
+    with pytest.raises(KeyError):
+        chi.select_background({"run10": a}, chi.MinnowChiParams(grad_for_F="fit40"))
+
+
+def test_default_preset_switches():
+    p = chi.MinnowChiParams.default()
+    assert (p.noise_estimator, p.matlab_nan_max, p.grad_for_F, p.F_band, p.nu_rr2610) == ("mean", False, "fit40", "bins", False)
+    r = chi.MinnowChiParams.rr2610()
+    assert (r.noise_estimator, r.matlab_nan_max, r.grad_for_F, r.F_band, r.nu_rr2610) == ("p5", True, "run10", "k1_kc", True)
