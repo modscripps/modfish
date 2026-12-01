@@ -75,6 +75,14 @@ class MinnowChiParams:
         "p5": the `noise_q` percentile of the segment spectra, as in Matlab.
         "mean": that percentile scaled to the mean noise, with the low-f min
         rule (`modfish.minnow.noise.record_noise`).
+    noise_domain : str
+        "T": noise estimated from the calibrated temperature spectra, one
+        spectrum for the record (Matlab). "volts": estimated from the
+        thermistor voltage spectra, where count noise is stationary, and
+        converted per segment with the calibration slope squared at the
+        segment's mean voltage. The FP07 slope dT/dV changes with
+        temperature (RR2610 `pdeep`: 36 K/V median, under 18 K/V in 3.9 % of
+        segments), so a record-wide temperature noise mixes levels.
     noise_q : float
         Percentile of the segment spectra.
     noise_band : tuple
@@ -119,6 +127,7 @@ class MinnowChiParams:
     grad_for_F: str = "run10"
     F_band: str = "k1_kc"
     noise_estimator: str = "p5"
+    noise_domain: str = "T"
     noise_q: float = 5.0
     noise_band: tuple = (60.0, 140.0)
     noise_nu: float | None = None
@@ -141,7 +150,7 @@ class MinnowChiParams:
     @classmethod
     def default(cls):
         """modfish defaults: the RR2610 settings with the review corrections (`minnow_validation_notes.md`)."""
-        return cls(noise_estimator="mean", matlab_nan_max=False, grad_for_F="fit40", F_band="bins", nu_rr2610=False)
+        return cls(noise_estimator="mean", noise_domain="volts", matlab_nan_max=False, grad_for_F="fit40", F_band="bins", nu_rr2610=False)
 
     @property
     def aK(self):
@@ -297,8 +306,9 @@ def segment_chi(Phi, f, fs, U, N2, dTdz, nu, params=None, noise=None):
         m/s, segment speed (abs W), floored at `U_min`.
     N2, dTdz, nu : array (nseg)
         Background at the segment.
-    noise : array (nf) or noise.RecordNoise, optional
-        Noise spectrum in the frequency domain, uncorrected. Default
+    noise : array (nf) or (nf, nseg), or noise.RecordNoise, optional
+        Noise spectrum in the frequency domain, uncorrected, one for all
+        segments or one per segment. Default
         `noise.record_noise` of `Phi` with `noise_estimator` (no pair).
 
     Returns
@@ -314,6 +324,7 @@ def segment_chi(Phi, f, fs, U, N2, dTdz, nu, params=None, noise=None):
     if noise is None:
         noise = mnoise.record_noise(Phi, f, fs, p.noise_estimator, p.noise_q, p.noise_band, p.noise_nu)
     noisef = np.asarray(noise.n if isinstance(noise, mnoise.RecordNoise) else noise, dtype=float)
+    N2d = noisef if noisef.ndim == 2 else noisef[:, None]
     N2 = np.asarray(N2, dtype=float)
     dTdz = np.asarray(dTdz, dtype=float)
     noenv = ~(np.isfinite(N2) & np.isfinite(dTdz))
@@ -329,9 +340,9 @@ def segment_chi(Phi, f, fs, U, N2, dTdz, nu, params=None, noise=None):
     for it, tau0 in enumerate(p.tau0s):
         H = spectra.transfer(f, fs, U, tau0, p.tau_exp, p.fp07_model)
         Pk = Phi / H / U[None, :]
-        Nk = noisef[:, None] / H / U[None, :]
+        Nk = N2d / H / U[None, :]
         if it == 0:
-            good = Phi > p.snr_cut * noisef[:, None]
+            good = Phi > p.snr_cut * N2d
             bad2 = ~good & np.vstack([~good[1:], np.ones((1, nseg), bool)])
             bad2[f > p.fmax, :] = True
             bad2[kk < p.kmin_cut] = False
@@ -498,8 +509,7 @@ def unit_segments(unit, fit, cals, env, casts, background, params=None, depth=No
         T[ch] = cals[ch](unit[ch].values)
         f, Phi[ch], spike[ch] = spectra.welch_dtdt(T[ch], st, fs, p.L, p.nw, p.nov, spike_k=p.spike_k)
     if noise is None:
-        noise = _record_noises(T, Phi, f, fs, st, p)
-        info["noise_record"] = noise
+        noise, info["noise_record"] = _record_noises(T, Phi, f, fs, st, p, unit, cals)
     for v, ch in enumerate(channels, start=1):
         res = segment_chi(Phi[ch], f, fs, Um, N2, dTdz, nu, p, noise=noise[ch])
         fl = flags(Wmin, Wprev, Um, res, N2, dTdz, spike[ch], p)
@@ -514,18 +524,47 @@ def unit_segments(unit, fit, cals, env, casts, background, params=None, depth=No
         }
         tbl.update({k: val for k, val in res.items() if k not in ("noise", "lowsnr_test", "noenv", "ic")})
         rows.append(pd.DataFrame(tbl))
-        info["noise"][ch] = res["noise"]
+        info["noise"][ch] = res["noise"] if res["noise"].ndim == 1 else None  # per-segment noise not kept
         info["f"] = f
     return pd.concat(rows, ignore_index=True), info
 
 
-def _record_noises(T, Phi, f, fs, st, p):
-    """Channel -> `noise.RecordNoise`, with the t1 - t2 difference spectrum when a pair is processed."""
+def _segment_mean(x, st, L):
+    c = np.concatenate([[0.0], np.cumsum(np.asarray(x, dtype=float))])
+    return (c[st + L] - c[st]) / L
+
+
+def _record_noises(T, Phi, f, fs, st, p, unit=None, cals=None):
+    """Channel -> noise for `segment_chi`, and channel -> `noise.RecordNoise`.
+
+    "T" domain: one temperature spectrum per channel. "volts": the record
+    noise of the voltage spectra times the calibration slope squared of each
+    segment, (nf, nseg). The t1 - t2 alternative is taken from the
+    temperature difference divided by the segment's mean slope squared.
+    """
     kw = dict(estimator=p.noise_estimator, q=p.noise_q, band=p.noise_band, nu=p.noise_nu)
-    pair = p.noise_estimator == "mean" and p.noise_pair and {"t1", "t2"} <= set(T)
-    if not pair:
-        return {ch: mnoise.record_noise(Phi[ch], f, fs, **kw) for ch in T}
-    _, Pd, _ = spectra.welch_dtdt((T["t1"] - T["t2"]) / np.sqrt(2), st, fs, p.L, p.nw, p.nov, spike_k=p.spike_k)
+    chans = list(T)
+    pair = p.noise_estimator == "mean" and p.noise_pair and {"t1", "t2"} <= set(chans)
     other = {"t1": "t2", "t2": "t1"}
-    return {ch: mnoise.record_noise(Phi[ch], f, fs, diff=Pd, other=Phi[other[ch]] if ch in other else None, **kw)
-            if ch in other else mnoise.record_noise(Phi[ch], f, fs, **kw) for ch in T}
+    if p.noise_domain == "T":
+        if not pair:
+            rec = {ch: mnoise.record_noise(Phi[ch], f, fs, **kw) for ch in chans}
+        else:
+            _, Pd, _ = spectra.welch_dtdt((T["t1"] - T["t2"]) / np.sqrt(2), st, fs, p.L, p.nw, p.nov)
+            rec = {ch: mnoise.record_noise(Phi[ch], f, fs, diff=Pd if ch in other else None,
+                                           other=Phi[other[ch]] if ch in other else None, **kw) for ch in chans}
+        return rec, rec
+    if p.noise_domain != "volts":
+        raise ValueError(f"noise_domain {p.noise_domain!r}: use 'T' or 'volts'")
+    g2, PV = {}, {}
+    for ch in chans:
+        V = np.asarray(unit[ch].values, dtype=float)
+        g2[ch] = cals[ch].slope(_segment_mean(V, st, p.L)) ** 2
+        PV[ch] = np.asarray(spectra.welch_dtdt(V, st, fs, p.L, p.nw, p.nov)[1], dtype=float)
+    Pd = None
+    if pair:
+        _, Pd, _ = spectra.welch_dtdt((T["t1"] - T["t2"]) / np.sqrt(2), st, fs, p.L, p.nw, p.nov)
+        Pd = np.asarray(Pd, dtype=float) / ((g2["t1"] + g2["t2"]) / 2)[None, :]
+    rec = {ch: mnoise.record_noise(PV[ch], f, fs, diff=Pd if (pair and ch in other) else None,
+                                   other=PV[other[ch]] if (pair and ch in other) else None, **kw) for ch in chans}
+    return {ch: rec[ch].n[:, None] * g2[ch][None, :] for ch in chans}, rec

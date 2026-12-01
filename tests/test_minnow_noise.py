@@ -1,3 +1,5 @@
+import dataclasses
+
 import numpy as np
 import pytest
 from modfish.minnow import noise, spectra
@@ -81,3 +83,32 @@ def test_fixed_nu_and_bad_estimator():
     assert est.nu == 6.0
     with pytest.raises(ValueError):
         noise.record_noise(P1, F, FS, estimator="median")
+
+
+def test_volts_domain_scales_noise_with_calibration_slope():
+    """Stationary volt noise, calibration slope varying 10x along the record: per-segment T noise follows slope^2."""
+    from types import SimpleNamespace
+
+    from modfish.minnow import calibrate, chi
+
+    rng = np.random.default_rng(6)
+    n, sigma = 2_000_000, 2e-6
+    V = np.linspace(1.0, 1.5, n) + sigma * rng.standard_normal(n)
+    cal = calibrate.Calibration(coef=np.array([0.0, 2.0, 10.0]), xc=1.0, xs=1.0)  # T = 2 (V-1) + 10 (V-1)^2, slope 2..12
+    unit = {"t1": SimpleNamespace(values=V)}
+    st = np.arange(0, n - 653, 326)
+    T = {"t1": cal(V)}
+    f, P, _ = spectra.welch_dtdt(T["t1"], st, FS)
+    p = chi.MinnowChiParams.default()
+    nT, rec = chi._record_noises(T, {"t1": P}, f, FS, st, p, unit, {"t1": cal})
+    assert 5.5 < rec["t1"].nu < 6.3
+    b = (f > 60) & (f < 140)
+    truth = 8 * sigma**2 * FS * np.sin(np.pi * f[b] / FS) ** 2
+    slope = cal.slope(V[st + 326])
+    ratio = nT["t1"][b].mean(axis=0) / (truth.mean() * slope**2)
+    assert np.median(ratio) == pytest.approx(1.0, abs=0.05)
+    assert np.percentile(ratio, 95) / np.percentile(ratio, 5) < 1.05  # no trend with slope
+    pT = dataclasses.replace(p, noise_domain="T")
+    _, recT = chi._record_noises(T, {"t1": P}, f, FS, st, pT)
+    assert recT["t1"].nu < 5.0  # the mixture of levels biases nu low in the T domain
+
