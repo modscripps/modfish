@@ -28,6 +28,7 @@ Severity: **A** changes chi beyond the quoted uncertainties, **B** bug or incons
 | 6 | B | `minnow_chi_RR2610.m:146–153` | χ_obs sums bins 2..ic (≈ [k1 − dk/2, kc + dk/2]), F integrates [k1, kc] | code. Up to ~1.5× for segments with 2–3 bins | F over the same bin edges in `default` |
 | 7 | C | `minnow_chi_product_RR2610.m:28`, `wake_stats.txt` | comment and stats label say QC drops low-SNR segments. Code drops only spikes (`bad = 32`) | code. README matches the code | none |
 | 8 | B | `minnow_align_RR2610.m:122–127` (`pdeep`), `minnow_chi_RR2610.m:127` | the `pdeep` poly2 has its vertex inside the measured voltage range, at 3.30–3.81 °C. dT/dV falls from a median of 36 K/V to near 0 there, so the temperature spectrum and χ of those segments are suppressed by up to (slope/36 K/V)² | full tow, `Calibration.slope` at each segment's voltage: 3.8–3.9 % of segments per thermistor have a slope below half the median, 0.6–0.9 % below a tenth. They lie at HAB 1,540–2,860 m (5th–95th percentile) and T 2.9–3.8 °C, outside the HAB < 400 m analysis, about 1,900–2,040 clean QC segments per thermistor. They enter the depth grids and pull the record's 5th-percentile noise down. Above the vertex the calibration folds back, so T there is also wrong | per-cruise calibration, `noise_domain="volts"` |
+| 9 | A | `minnow_chi_RR2610.m:127–146`, product means | the record-wide temperature p5 is too low for most segments (findings 1 and 8), so on single thermistors kc runs to the 130 Hz cap, where the double-pole FP07 correction is ~500×, and amplified residual noise enters χ. These segments dominate every mean | full tow, clean unit, QC, HAB < 400 m, not low-SNR: 713 of 107,115 thermistor segments (0.7 %) have f(kc) ≥ 100 Hz and hold 66 % of the χ sum (median χ 8.2e-8 against 8.7e-12 for the rest). In 577 of them only one thermistor of the pair reaches the cap. Its χ is a median 19× that of its partner (10th–90th percentile 2.4–591×), while pairs with neither at the cap agree within a median factor 1.6. The 62 segments with both at the cap agree (ratio 1.27). With `noise_domain="volts"` and the `mean` estimator no segment reaches 100 Hz, and the 713 drop to a median 4 % of their χ. Medians are not affected. Means of χ, ε_χ and K_T in the RR2610 product are | `noise_domain="volts"`, `noise_estimator="mean"`. Pair agreement of kc and χ as a QC test in task 7 |
 
 Checked and correct: lag sign and trial-offset arithmetic (`align:77`), `dz/W` time shift in the calibration (`align:113`), clock correction (`chi:78`), Kraichnan normalization and its CDF `kfrac`, Welch PSD normalization and one-sided doubling, clean-unit selection, ADC correction sinc⁸(f/fs) (same as `modfish.chi.response.antialias("som_sinc4")`).
 
@@ -78,6 +79,29 @@ Same setup as JC299: Discovery rosette, two minnows top and bottom, 63 h yo-yo a
 - **Mounts.** Alignment on 24 Jan 07:10–12:59 (CTD 007–008), drift fixed: MINNOW3 c0 −0.84 s, dz −0.75 m (bottom), MINNOW5 c0 −0.55 s, dz +1.31 m (top), 2.06 m apart. Agrees with Matthew's `MHAfirstlook_epsi.m` ("Minnow3 should be on the bottom, minnow5 on top"). Bottom-unit upcast lags scatter −0.8 to +0.5 s (wake side), as on RR2610.
 - **Thermistors.** Two of four fail. MINNOW5 t1 reads 0.02–0.19 V (others 1.0–1.5 V), residual 1–9 degC: dead. MINNOW3 t2 tracks T but its hourly mean residual steps between +264 and −312 mdegC with 45–75 mdegC rms inside some hours: offset steps, likely an intermittent connection. The cruise report names one inoperative thermistor. Usable: MINNOW3 t1 (bottom), MINNOW5 t2 (top). **At sea:** run `calibrate.diagnostics` per thermistor after the first cast and look at the hourly table.
 - **Calibration form.** Good channels, 5.87–18.98 degC. Below 250 dbar every polynomial of order ≥ 3 keeps `chi_factor` (gain error squared) within 0.983–1.013. Poly2 gives 1.005–1.015, except 0.967 at 1500–1800 dbar. 1/T = poly3(ln V) no better than poly3. Residual rms 6–17 mdegC below 250 dbar (RR2610 deep: 1–2 mdegC). In 0–250 dbar the rms is 71–82 mdegC for every form and grows with abs(dT/dt) (MINNOW3 t1: 10–35 mdegC in the middle quartiles, 229 in the top decile), so it is response and lag mismatch in the thermocline, not the polynomial. The `chi_factor` there (1.03–1.05) is uncertain for the same reason.
+
+## Task 6 report: default switches on the RR2610 tow
+
+Full tow, both units (`madeira/data/scratch/rr2610_minnow_full/task6/`, script and per-segment tables there). Product rules of `minnow_chi_product_RR2610.m:37–96` for every variant: low-SNR χ = max(χ_obs, 1e-13), QC no spike and Wmin ≥ 0.5 m/s, ε_χ from the 40 m gradients, geometric mean of passing thermistors, clean unit per direction. Ratios to `rr2610`, clean unit rows with finite χ. `noise_mean` is the `mean` estimator in the volt domain. `noise_mean_T` (temperature domain) is shown only for the ν bias of finding 8. `fp07_single` is not in `default`.
+
+| variant | HAB 0–20 m χ median / mean | 20–100 m | 100–300 m | > 300 m | all: χ median / mean | all: ε_χ median / mean | low-SNR share, all |
+|---|---|---|---|---|---|---|---|
+| `rr2610` (n) | 1,513 | 14,886 | 41,211 | 25,557 | 83,167 | | 0.156 |
+| `noise_mean` | 0.56 / 0.04 | 0.95 / 0.44 | 0.96 / 0.45 | 0.99 / 0.88 | 0.97 / 0.87 | 0.94 / 0.31 | 0.182 |
+| `noise_volts_p5` | 0.92 / 0.45 | 0.96 / 0.52 | 0.95 / 0.52 | 1.01 / 0.90 | 0.98 / 0.90 | 0.97 / 0.41 | 0.162 |
+| `noise_mean_T` | 0.17 / 0.04 | 0.61 / 0.44 | 0.55 / 0.45 | 0.93 / 0.93 | 0.71 / 0.93 | 0.61 / 0.38 | 0.329 |
+| `no_nan_max` | 1.00 / 1.00 | 1.00 / 1.00 | 1.00 / 1.00 | 1.00 / 1.00 | 1.00 / 1.00 | 1.00 / 1.00 | 0.156 |
+| `grad_fit40` | 0.78 / 0.97 | 0.97 / 0.97 | 0.96 / 0.94 | 0.97 / 0.89 | 0.96 / 0.89 | 0.97 / 0.85 | 0.156 |
+| `F_bins` | 0.89 / 0.99 | 0.87 / 0.99 | 0.87 / 0.99 | 0.91 / 0.99 | 0.88 / 0.99 | 0.88 / 0.99 | 0.156 |
+| `nu_seawater` | 1.01 / 1.01 | 1.01 / 1.01 | 1.01 / 1.01 | 1.00 / 0.99 | 1.01 / 0.99 | 1.01 / 1.00 | 0.156 |
+| `fp07_single` | 0.96 / 0.04 | 0.94 / 0.21 | 0.94 / 0.23 | 0.92 / 0.07 | 0.94 / 0.07 | 0.94 / 0.10 | 0.156 |
+| `default` | 0.39 / 0.03 | 0.74 / 0.43 | 0.76 / 0.44 | 0.85 / 0.81 | 0.79 / 0.81 | 0.76 / 0.29 | 0.182 |
+
+- Means move with anything that changes the kc-at-cap segments of finding 9 (`noise_*`, `fp07_single`). Medians are the comparison to quote.
+- ν on the voltage spectra 5.87–5.91 for all four thermistors.
+- `F_bins` lowers median χ by 9–13 %, the single largest median change above 20 m HAB.
+- `grad_fit40` lowers median χ by 22 % at HAB 0–20 m, where the 10 m and 40 m gradients differ most.
+- HAB 0–20 m has 1,513 rows and a 32–37 % low-SNR share. Median χ there: `rr2610` 3.85e-12, `noise_mean` 2.15e-12, `default` 1.50e-12 K²/s, against 4.0–4.3e-12 for `rr2610` at 20–300 m. With a third of the rows at low SNR the median is close to the noise level, so the mean-noise estimate moves it most there.
 
 ## Validation log
 
