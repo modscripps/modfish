@@ -8,9 +8,10 @@ Modules: `load` (one unit's `.modraw` files on a fitted sample time), `align`
 (clock offset, drift and mount height against the 24 Hz CTD), `calibrate`
 (FP07 volts to temperature against the CTD), `spectra` (segments and dT/dt
 spectra), `noise` (record noise spectrum), `chi` (chi per thermistor and
-segment).
+segment), `product` (QC, thermistor pairs,
+leading unit, grids on depth and height above bottom).
 """
 
-from modfish.minnow import align, calibrate, chi, load, noise, spectra
+from modfish.minnow import align, calibrate, chi, load, noise, product, spectra
 
-__all__ = ["align", "calibrate", "chi", "load", "noise", "spectra"]
+__all__ = ["align", "calibrate", "chi", "load", "noise", "product", "spectra"]

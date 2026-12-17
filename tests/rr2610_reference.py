@@ -5,12 +5,12 @@ holding copies of these files from the MOD archive,
 `MURI/Cruises/RR2609_RR2610/02_science_share/MOD/`:
 
 - `MHA/minnow_chi/align_RR2610.mat` (v5): lags, clock fit, calibrations `A(1:2)`
-- `MHA/minnow_chi/minnow_chi_RR2610.mat` (v7.3): `Seg` table and grids
+- `MHA/minnow_chi/minnow_chi_RR2610.mat` (v7.3): `Seg`, `U`, `Clean` tables and grids
 - `MHA/minnow_chi/ctd24_towyo_RR2610.mat` (v7.3): 24 Hz CTD `C`
 - `N-Line_Tow-Yo_20261024/Processed_Data/towyo_RR2610_profiles_1m_full_v20261025.mat`
   (v5): `Profiles` table, `Gridded` 1 m profiles, `Depth`
 
-`Seg` and `Profiles` are MATLAB tables, read with `mat-io` (dev dependency).
+`Seg`, `U`, `Clean` and `Profiles` are MATLAB tables, read with `mat-io` (dev dependency).
 Tests that use these loaders skip when the variable is unset or a file is
 missing. See `minnow_validation_notes.md`.
 """
@@ -97,6 +97,52 @@ def segments():
     for c in ("lowsnr", "qc", "epsB_ok"):
         seg[c] = seg[c].astype(bool)
     return seg
+
+
+def _unit_table(name):
+    t = _load("product", [name])[name].copy()
+    t["time"] = datenum_to_datetime64(t["time"].to_numpy())
+    for c in ("unit", "cast", "dirn", "flag", "nsens"):
+        t[c] = t[c].astype("int64")
+    return t
+
+
+@functools.cache
+def units():
+    """`U` as a DataFrame: both units, thermistor pair combined per segment, `time` as datetime64.
+
+    `chi` is the geometric mean of the thermistors that pass QC (the one that
+    passes, else NaN), `nsens` how many pass. `flag` is the OR of both.
+    """
+    return _unit_table("U")
+
+
+@functools.cache
+def clean():
+    """`Clean`: the rows of `U` from the leading unit (downcasts unit 1, upcasts unit 2)."""
+    return _unit_table("Clean")
+
+
+@functools.cache
+def grids():
+    """Product grids as a Dataset.
+
+    `chiZ`, `epsZ`, `KZ` on (`depth`, `cast`) and `chiH`, `epsH`, `KH` on
+    (`hab`, `cast`) from the clean unit. `chiZu`, `epsZu`, `chiHu`, `epsHu` per
+    unit (all directions) with a trailing `unit` dimension (1 bottom, 2 top).
+    Bin values are arithmetic means of the segments centred in the bin.
+    """
+    names = ["Z", "H", "chiZ", "epsZ", "KZ", "chiH", "epsH", "KH", "chiZu", "epsZu", "chiHu", "epsHu"]
+    m = _load("product", names)
+    depth = np.asarray(m["Z"], dtype=float).ravel()
+    hab = np.asarray(m["H"], dtype=float).ravel()
+    data = {}
+    for k in names[2:]:
+        v = np.asarray(m[k], dtype=float)
+        dims = ("depth" if k[-1] == "Z" or k.endswith("Zu") else "hab", "cast") + (("unit",) if v.ndim == 3 else ())
+        data[k] = (dims, v)
+    ds = xr.Dataset(data, coords={"depth": depth, "hab": hab})
+    return ds.assign_coords(cast=np.arange(1, ds.sizes["cast"] + 1), unit=[1, 2])
 
 
 @functools.cache

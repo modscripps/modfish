@@ -27,6 +27,20 @@ def test_segments_table():
     assert seg["time"].min() > np.datetime64("2026-10-24")
 
 
+
+def test_unit_tables_and_grids():
+    u, c = ref.units(), ref.clean()
+    assert len(u) == 250_278 and len(c) == 125_141
+    assert set(u["unit"]) == {1, 2} and c["clean"].all()
+    lead = ((c["dirn"] == 1) & (c["unit"] == 1)) | ((c["dirn"] == -1) & (c["unit"] == 2))
+    assert lead.all()
+    g = ref.grids()
+    assert g["chiZ"].dims == ("depth", "cast") and g["chiH"].dims == ("hab", "cast")
+    assert g["chiHu"].dims == ("hab", "cast", "unit")
+    assert g.sizes == {"depth": 3358, "hab": 401, "cast": 255, "unit": 2}
+    assert g["hab"].values[0] == 0 and g["hab"].values[-1] == 400
+
+
 def test_ctd24_and_profiles():
     c = ref.ctd24()
     assert c.sizes["time"] > 2_900_000
