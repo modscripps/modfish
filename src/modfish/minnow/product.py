@@ -31,6 +31,8 @@ from modfish.minnow.chi import FLAG_GRAD, FLAG_LOWSNR, FLAG_SPIKE
 FLAG_CAP = 128  # unit row: one thermistor had f(kc) >= f_cap while its partner did not; it was dropped
 FLAG_PAIR = 256  # unit row: the two thermistors' chi differ by more than pair_ratio (diagnostic only)
 
+_SENSORS = {1: 1, 2: 2, "t1": 1, "t2": 2}  # unit_segments writes 1, 2; madcruise segment files "t1", "t2"
+
 
 @dataclasses.dataclass
 class ProductParams:
@@ -107,6 +109,9 @@ class ProductParams:
 
 def _w_min(unit, p):
     if isinstance(p.w_min, dict):
+        missing = sorted(set(unit) - set(p.w_min), key=str)
+        if missing:
+            raise ValueError(f"w_min has no threshold for units {missing}")
         return unit.map(p.w_min).to_numpy(dtype=float)
     return np.full(len(unit), float(p.w_min))
 
@@ -141,19 +146,28 @@ def segment_qc(seg, params=None):
 def unit_pairs(s, params=None):
     """Thermistor pair combined per unit and segment (`segment_qc` output in).
 
-    A unit with only one thermistor in the table gets that one. `chi` is the
+    Thermistors are paired on `time` (and `seg_start` when present), so tables of
+    several files can be concatenated. `sensor` is 1, 2 or "t1", "t2". A unit
+    with only one thermistor in the table gets that one. `chi` is the
     geometric mean where both pass QC with positive chi, their arithmetic mean
     where both pass and one is not positive ("keep" low-SNR rows), else the
     chi of the one that passes. `nsens` counts the thermistors used.
     """
     p = params or ProductParams.rr2610()
-    key = "seg_start" if "seg_start" in s else "time"
-    base = ["time", "z", "hab", "W", "Wmin", "dirn", "cast", "N2", "dTdz", *[c for c in p.carry if c in s]]
-    base = list(dict.fromkeys(c for c in base if c in s and c != key))
+    sensor = s["sensor"].map(_SENSORS)
+    if sensor.isna().any():
+        bad = sorted(set(s["sensor"][sensor.isna()].astype(str)))
+        raise ValueError(f"sensor labels {bad}: use 1, 2 or 't1', 't2'")
+    key = ["time", "seg_start"] if "seg_start" in s else ["time"]
+    base = ["z", "hab", "W", "Wmin", "dirn", "cast", "N2", "dTdz", *[c for c in p.carry if c in s]]
+    base = list(dict.fromkeys(c for c in base if c in s))
     out = []
-    for u, su in s.groupby("unit", sort=True):
+    for u, su in s.assign(sensor=sensor).groupby("unit", sort=True):
         a = su[su.sensor == 1].set_index(key)
         b = su[su.sensor == 2].set_index(key)
+        for x in (a, b):
+            if x.index.has_duplicates:
+                raise ValueError(f"unit {u}: repeated {'/'.join(key)} for one thermistor")
         idx = a.index.union(b.index)
         a, b = a.reindex(idx), b.reindex(idx)
         R = a[base].combine_first(b[base]).reset_index()

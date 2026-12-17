@@ -96,8 +96,9 @@ def test_default_pair_with_non_positive_chi_is_arithmetic_mean_and_lowsnr():
 
 
 def test_clean_takes_the_leading_unit_per_direction():
-    s = pd.concat([_seg([1e-9], [1e-9], unit=1, dirn=1), _seg([2e-9], [2e-9], unit=1, dirn=-1),
-                   _seg([3e-9], [3e-9], unit=2, dirn=1), _seg([4e-9], [4e-9], unit=2, dirn=-1)])
+    parts = [_seg([1e-9], [1e-9], unit=1, dirn=1), _seg([2e-9], [2e-9], unit=1, dirn=-1),
+             _seg([3e-9], [3e-9], unit=2, dirn=1), _seg([4e-9], [4e-9], unit=2, dirn=-1)]
+    s = pd.concat([x.assign(time=x.time + np.timedelta64(i, "m")) for i, x in enumerate(parts)])
     u = product.unit_pairs(product.segment_qc(s, R), R)
     c = product.clean(u, {1: 1, 2: -1})
     np.testing.assert_allclose(sorted(c.chi), [1e-9, 4e-9])
@@ -132,3 +133,34 @@ def test_presets_differ_only_in_documented_switches():
     assert diff == {"lowsnr", "cap_test", "pair_ratio", "grid_stat"}
     with pytest.raises(ValueError):
         product.ProductParams(lowsnr="drop")
+
+
+def test_sensor_labels_t1_t2_as_in_madcruise_files():
+    s = _seg([1e-9], [4e-9])
+    s["sensor"] = s.sensor.map({1: "t1", 2: "t2"})
+    u = product.unit_pairs(product.segment_qc(s, R), R)
+    np.testing.assert_allclose(u.chi, [2e-9])
+
+
+def test_unknown_sensor_label_raises():
+    s = _seg([1e-9], [4e-9])
+    s["sensor"] = s.sensor.map({1: "a", 2: "b"})
+    with pytest.raises(ValueError, match="sensor"):
+        product.unit_pairs(product.segment_qc(s, R), R)
+
+
+def test_pairs_stay_within_file_when_seg_start_repeats():
+    # two cast files concatenated: seg_start restarts, times differ
+    f1 = _seg([1e-9], [4e-9])
+    f2 = _seg([9e-9], [1e-8])
+    f2["time"] = f2.time + np.timedelta64(3600, "s")
+    s = pd.concat([f1, f2], ignore_index=True)
+    s = pd.concat([s[s.sensor == 1], s[s.sensor == 2].iloc[::-1]], ignore_index=True)  # t2 rows in reverse order
+    u = product.unit_pairs(product.segment_qc(s, R), R)
+    np.testing.assert_allclose(sorted(u.chi), [2e-9, np.sqrt(9e-17)])
+
+
+def test_w_min_dict_missing_a_unit_raises():
+    s = pd.concat([_seg([1e-9], [1e-9], unit="minnow1"), _seg([1e-9], [1e-9], unit="minnow3")])
+    with pytest.raises(ValueError, match="minnow3"):
+        product.segment_qc(s, product.ProductParams(w_min={"minnow1": 0.25}))
