@@ -70,6 +70,11 @@ class ProductParams:
         differ by more than this factor. Excludes nothing.
     grid_stat : str
         "mean" (Matlab) or "geomean" of the positive values in a bin.
+    epsB_kc_frac, epsB_kB_max : float
+        The Batchelor fit `eps_B` of a thermistor counts where
+        kc >= epsB_kc_frac kB_fit and kB_fit < epsB_kB_max cpm (Matlab
+        `epsB_ok`, the fit resolved the roll-off and is below the top of the
+        kB grid).
     carry : tuple of str
         Columns copied to the unit rows when present.
     """
@@ -88,6 +93,8 @@ class ProductParams:
     U_min: float = 0.2
     pair_ratio: float | None = None
     grid_stat: str = "mean"
+    epsB_kc_frac: float = 0.5
+    epsB_kB_max: float = 590.0
     carry: tuple = ("phM2", "hbbl", "T")
 
     def __post_init__(self):
@@ -138,6 +145,9 @@ def segment_qc(seg, params=None):
     with np.errstate(divide="ignore", invalid="ignore"):
         s["eps_chi"] = np.where(weak, np.nan, N2 * chi / (2 * p.gamma * dT**2))
         s["K_T"] = np.where(dT >= p.kt_dtdz_min, chi / (2 * dT**2), np.nan)
+    if "eps_B" in s and "kB_fit" in s:
+        kB = s["kB_fit"].to_numpy(dtype=float)
+        s["epsB_ok"] = (s["kc"].to_numpy(dtype=float) >= p.epsB_kc_frac * kB) & (kB < p.epsB_kB_max)
     wmin = s["Wmin"].to_numpy(dtype=float)
     s["qc"] = ((s["flag"].to_numpy() & p.qc_flags) == 0) & (wmin >= _w_min(s["unit"], p)) & np.isfinite(chi)
     return s
@@ -151,7 +161,9 @@ def unit_pairs(s, params=None):
     with only one thermistor in the table gets that one. `chi` is the
     geometric mean where both pass QC with positive chi, their arithmetic mean
     where both pass and one is not positive ("keep" low-SNR rows), else the
-    chi of the one that passes. `nsens` counts the thermistors used.
+    chi of the one that passes. `nsens` counts the thermistors used. With
+    `eps_B` in the table, the unit `eps_B` is the geometric mean of the
+    resolved Batchelor fits (`epsB_ok`) of the thermistors that pass QC.
     """
     p = params or ProductParams.rr2610()
     sensor = s["sensor"].map(_SENSORS)
@@ -199,11 +211,26 @@ def unit_pairs(s, params=None):
         with np.errstate(divide="ignore", invalid="ignore"):
             eps = np.where(weak | (nsens == 0), np.nan, N2 * c / (2 * p.gamma * dT**2))
             K_T = np.where(dT >= p.kt_dtdz_min, c / (2 * dT**2), np.nan)
+        if "epsB_ok" in s:
+            R["eps_B"] = _pair_eps_B(a, b, qa, qb)
         R = R.assign(unit=u, chi=c, eps_chi=eps, K_T=K_T, nsens=nsens,
                      lowsnr=(la | ~qa) & (lb | ~qb) & (nsens > 0),
                      chi_t1=ca, chi_t2=cb, qc_t1=qa, qc_t2=qb, flag=flag)
         out.append(R)
     return pd.concat(out, ignore_index=True)
+
+
+def _pair_eps_B(a, b, qa, qb):
+    """Geometric mean of the resolved, positive Batchelor-fit eps of the thermistors that pass QC."""
+    ea, eb = a.eps_B.to_numpy(float), b.eps_B.to_numpy(float)
+    with np.errstate(invalid="ignore"):
+        ua = qa & a.epsB_ok.fillna(False).to_numpy(bool) & (ea > 0)
+        ub = qb & b.epsB_ok.fillna(False).to_numpy(bool) & (eb > 0)
+    e = np.full(ea.size, np.nan)
+    both = ua & ub
+    e[both] = np.sqrt(ea[both] * eb[both])
+    e[ua & ~ub], e[ub & ~ua] = ea[ua & ~ub], eb[ub & ~ua]
+    return e
 
 
 def clean(units, leading):
@@ -214,15 +241,18 @@ def clean(units, leading):
     return units[units.dirn.to_numpy() == units.unit.map(leading).to_numpy()].reset_index(drop=True)
 
 
-def grid(rows, coord, centers, casts, params=None, variables=("chi", "eps_chi", "K_T")):
+def grid(rows, coord, centers, casts, params=None, variables=None):
     """Bin unit rows per cast on a uniform grid of `coord` ("z" or "hab").
 
     A segment goes to the bin whose centre is nearest (Matlab `round`). Each
     variable averages its own finite values (`grid_stat`: arithmetic mean, or
     geometric mean of the positive ones). `n` counts segments with finite
-    chi, `lowsnr_share` the low-SNR share among them.
+    chi, `lowsnr_share` the low-SNR share among them. Default `variables`:
+    chi, eps_chi, K_T and eps_B when the rows have it.
     """
     p = params or ProductParams.rr2610()
+    if variables is None:
+        variables = [v for v in ("chi", "eps_chi", "K_T", "eps_B") if v in rows]
     dim = "depth" if coord == "z" else coord
     centers = np.asarray(centers, dtype=float)
     casts = np.asarray(casts)

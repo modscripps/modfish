@@ -164,3 +164,33 @@ def test_w_min_dict_missing_a_unit_raises():
     s = pd.concat([_seg([1e-9], [1e-9], unit="minnow1"), _seg([1e-9], [1e-9], unit="minnow3")])
     with pytest.raises(ValueError, match="minnow3"):
         product.segment_qc(s, product.ProductParams(w_min={"minnow1": 0.25}))
+
+
+def _with_eps_B(s, eps_B1, eps_B2, kB1, kB2):
+    s = s.copy()
+    one = s.sensor == 1
+    s.loc[one, "eps_B"], s.loc[~one, "eps_B"] = eps_B1, eps_B2
+    s.loc[one, "kB_fit"], s.loc[~one, "kB_fit"] = kB1, kB2
+    return s
+
+
+def test_eps_B_geometric_mean_of_resolved_fits():
+    # kc = 10 cpm: a fit counts when kB_fit <= 2 kc = 20 cpm and kB_fit < 590
+    s = _with_eps_B(_seg([1e-9] * 3, [1e-9] * 3), [1e-9, 1e-9, 1e-9], [4e-9, 4e-9, 4e-9],
+                    [15.0, 30.0, 30.0], [15.0, 15.0, 30.0])
+    u = product.unit_pairs(product.segment_qc(s, D), D)
+    np.testing.assert_allclose(u.eps_B, [2e-9, 4e-9, np.nan])
+
+
+def test_eps_B_at_kB_grid_top_is_unresolved():
+    s = _with_eps_B(_seg([1e-9], [1e-9], kc1=400.0, kc2=400.0), [1e-9], [4e-9], [595.0], [500.0])
+    u = product.unit_pairs(product.segment_qc(s, D), D)
+    np.testing.assert_allclose(u.eps_B, [4e-9])
+
+
+def test_grid_includes_eps_B_when_present():
+    s = _with_eps_B(_seg([1e-9], [1e-9], z=[10.0]), [1e-9], [4e-9], [15.0], [15.0])
+    g = product.grid(product.unit_pairs(product.segment_qc(s, D), D), "z", np.arange(0.0, 20.0), [1], D)
+    np.testing.assert_allclose(g.eps_B.sel(depth=10, cast=1), 2e-9)
+    g = product.grid(product.unit_pairs(product.segment_qc(_seg([1e-9], [1e-9]), D), D), "z", np.arange(0.0, 20.0), [1], D)
+    assert "eps_B" not in g
