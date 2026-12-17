@@ -1,10 +1,11 @@
 # modfish
-Python package for processing data from the FastCTD and Epsifish profilers of the Multiscale Ocean Dynamics group at Scripps.
+Python package for processing data from the FastCTD and Epsifish profilers and the rosette-mounted Epsi minnows of the Multiscale Ocean Dynamics group at Scripps.
 
 - `modfish.modraw` decodes raw FCTD `.modraw` files into per-stream NetCDF (L0).
 - `modfish.fctd` concatenates the L0 files of a deployment, detects casts, applies the T-C sensor corrections and writes an L1 time series and a depth-gridded product (`fctd.process_deployment`).
 - `modfish.chi` computes microconductivity chi from the L0 `efe/c1` stream and adds it to both products.
 - `modfish.tc` holds the T-C corrections (sensor lag, thermistor time constant, thermal mass) and the tools to estimate their parameters.
+- `modfish.minnow` computes chi from the FP07 thermistors of Epsi minnows on a CTD rosette. It aligns the minnow clock and mount height to the 24 Hz CTD, calibrates the FP07 voltages against CTD temperature, and computes chi per thermistor and 2 s segment (`minnow.chi.unit_segments`). The `rr2610` preset reproduces Matthew Alford's RR2610 Matlab processing. The `default` preset corrects problems found in that code, and [`minnow_validation_notes.md`](minnow_validation_notes.md) logs each departure and its effect.
 - `modfish.io` reads legacy Matlab-gridded FCTD and Epsifish output.
 
 Documentation at https://modscripps.github.io/modfish
