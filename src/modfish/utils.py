@@ -58,18 +58,20 @@ def nsqfcn(s, t, p, p0, dp, lon, lat):
        them,
     5. converts the difference into
 
-    $$ N^2 = g \, \frac{\rho_l - \rho_u}{\Delta p \, \rho_u} $$
+    $$ N^2 = g^2 \, \frac{\rho_l - \rho_u}{\Delta p} $$
 
-    with $\Delta p$ in dbar, so $N^2$ carries the dbar-to-meter factor
-    (about 1 % at depth) as the Matlab original does. For $N$ in cycles
-    per second take $\sqrt{N^2} / (2 \pi)$, for the period in seconds
+    with $\Delta p$ in Pa (hydrostatic balance) and $g$ from `gsw.grav`
+    at `lat` and `pout`. For $N$ in cycles per second take
+    $\sqrt{N^2} / (2 \pi)$, for the period in seconds
     $2 \pi / \sqrt{N^2}$.
 
     Adapted from `gvpy.ocean.nsqfcn`, a port of Gregg and Alford's Matlab
     function, with these changes: the `sort` and `verbose` options are
     gone, absolute salinity is computed from pressure (the gvpy port
-    passed temperature in its place), `g` is 9.80665 m/s$^2$, and an
-    empty or too-short profile returns NaN where the port raised.
+    passed temperature in its place), pressure is converted to depth with
+    hydrostatic balance and local gravity (the Matlab original takes
+    1 dbar as 1 m), and an empty or too-short profile returns NaN where
+    the port raised.
 
     Examples
     --------
@@ -78,8 +80,6 @@ def nsqfcn(s, t, p, p0, dp, lon, lat):
     >>> np.diff(pout)[:2]
     array([10., 10.])
     """
-    G = 9.80665
-
     s = np.asarray(s, dtype=float)
     t = np.asarray(t, dtype=float)
     p = np.asarray(p, dtype=float)
@@ -129,7 +129,11 @@ def nsqfcn(s, t, p, p0, dp, lon, lat):
     sa_l = gsw.SA_from_SP(s_ep[1:], pwin[1:], lon, lat)
     pd_l = gsw.pot_rho_t_exact(sa_l, t_ep[1:], pwin[1:], pout)
 
-    n2 = G * (pd_l - pd_u) / (dp * pd_u)
+    # Hydrostatic balance, dz = dP / (rho * g), gives
+    # N^2 = g / rho * drho / dz = g^2 * drho / dP with dP in Pa.
+    dbar_to_pa = 1e4
+    g = gsw.grav(lat, pout)
+    n2 = g**2 * (pd_l - pd_u) / (dbar_to_pa * dp)
     return n2, pout
 
 
