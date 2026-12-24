@@ -85,6 +85,60 @@ Same setup as JC299: Discovery rosette, two minnows top and bottom, 63 h yo-yo a
 - **Thermistors.** Two of four fail. MINNOW5 t1 reads 0.02–0.19 V (others 1.0–1.5 V), residual 1–9 degC: dead. MINNOW3 t2 tracks T but its hourly mean residual steps between +264 and −312 mdegC with 45–75 mdegC rms inside some hours: offset steps, likely an intermittent connection. The cruise report names one inoperative thermistor. Usable: MINNOW3 t1 (bottom), MINNOW5 t2 (top). **At sea:** run `calibrate.diagnostics` per thermistor after the first cast and look at the hourly table.
 - **Calibration form.** Good channels, 5.87–18.98 degC. Below 250 dbar every polynomial of order ≥ 3 keeps `chi_factor` (gain error squared) within 0.983–1.013. Poly2 gives 1.005–1.015, except 0.967 at 1500–1800 dbar. 1/T = poly3(ln V) no better than poly3. Residual rms 6–17 mdegC below 250 dbar (RR2610 deep: 1–2 mdegC). In 0–250 dbar the rms is 71–82 mdegC for every form and grows with abs(dT/dt) (MINNOW3 t1: 10–35 mdegC in the middle quartiles, 229 in the top decile), so it is response and lag mismatch in the thermocline, not the polynomial. The `chi_factor` there (1.03–1.05) is uncertain for the same reason.
 
+## JC299 (Madeira, Nov–Dec 2026)
+
+Two minnows on the CTD rosette, processed at sea with `MinnowChiParams.default()`. minnow1 is at the bottom pointing down and leads on downcasts, minnow3 is at the top pointing up and leads on upcasts. Deployments: calibration cast CTD001, yo-yo A (CTD002–011 and 013, about 130 m bottom depth), yo-yo B (CTD014–028, about 1940 m). Settings and evidence per unit: `madeira-cruise-proc`, `parameters/minnow/jc299.yml`. The ratios below are from `modfish.minnow.diagnostics` on the at-sea segment files (2026-12-24).
+
+### Thermistors
+
+| unit, thermistor | casts | problem | evidence | used |
+|---|---|---|---|---|
+| minnow1 t1 | CTD001 | reads warm under pressure, recovers on the ascent | tracks t2 to 500 dbar, onset 582 dbar, then slope 0.69 against t2. Calibration residual 1.0–1.7 degC rms below 250 dbar | no |
+| minnow1 t1 | CTD002–011 | none at yo-yo A depths | residual 0.03–0.05 degC rms over 0–250 dbar | yes |
+| minnow1 t1 | CTD013 | probe knocked during the LADCP battery swap before CTD012 | residual 1.56 degC rms over 0–250 dbar | no |
+| minnow1 t1, replacement probe | CTD014–028 | same failure as on CTD001 | tracks t2 to 1578 dbar on the CTD014 descent, then reads warm. Residual 0.97–8.3 degC rms per 250 dbar band, against 0.002–0.013 for t2 on the same unit | no |
+| minnow1 t2 | CTD008–011 | fouled from about 02:45 UTC 2 Dec until the deck recovery before CTD012 | kc 60–68 cpm against 73–79 on t1, chi 0.14–0.25 decades below t1. Recovered on CTD013 | no |
+
+- The t1 failure under pressure came from a very small amount of corrosion on the t1 connector inside the pressure case, found after yo-yo B. Replacing the probe did not fix it. A thermistor that calibrates on a shallow cast can still fail at depth, so check `calibrate.diagnostics` per depth band on the first deep cast.
+- Fouling does not show in the calibration. It shows as a step in kc and in the t1/t2 chi ratio between casts (`diagnostics.sensor_ratios(seg, by=("unit", "cast"))`).
+- minnow3 t1 reads above t2 on every cast. Median t1/t2 on yo-yo A is 1.66 leading and 1.97 trailing, on yo-yo B 1.95 leading and 4.09 trailing. On yo-yo B 18 % of the trailing pairs differ by more than 10×. The cause is unresolved. minnow1 t1/t2 on CTD002–007 is 0.89–1.12 per cast.
+
+### Slow-segment threshold
+
+`slow_w` per unit replaces the 0.4 m/s slow bit when chi is binned (`ProductParams.w_min`).
+
+| deployment | minnow1 | minnow3 | evidence |
+|---|---|---|---|
+| yo-yo A | 0.25 m/s | 0.4 m/s | minnow1 downcasts at 0.25–0.4 m/s read 0.03–0.06 decades above 0.4–0.6 m/s, against minnow3 in the neighboring upcasts (95 % intervals up to 0.11). Slow minnow3 upcast segments are in the top 20–38 m near the turn and read 0.2–0.4 decades high |
+| yo-yo B | 0.4 m/s | 0.4 m/s | leading segments run at a median 0.89 (minnow1) and 0.93 m/s (minnow3), slow ones are at the turns. A lower threshold adds 0.2 % of the 4 m chi bins. minnow3 at 0.3–0.5 m/s near the surface reads 0.26–0.61 decades high |
+
+`wake_table(by="Wmin")` cannot set the threshold on yo-yo B: below 0.7 m/s only 4–5 depth bins of 50 m have both units on upcasts.
+
+### Wake
+
+Median ratios over 50 m bins, 200–1500 m, abs(W) > 0.8 m/s (`wake_ratios`), quartiles in parentheses:
+
+| | CTD001 | yo-yo B |
+|---|---|---|
+| trailing/leading, down | 3.7 (2.0–11.7) | 1.9 (1.2–2.9) |
+| trailing/leading, up | 8.6 (3.2–14.9) | 2.1 (1.0–3.4) |
+| leading down/leading up | 0.86 (0.57–1.72) | 0.90 (0.65–1.09) |
+
+Yo-yo B by height above bottom (`wake_table(by="hab")`), median over the 50 m depth bins in each class:
+
+| HAB [m] | trailing/leading, down | trailing/leading, up | leading down/leading up | depth bins |
+|---|---|---|---|---|
+| 0–20 | 0.02 | 0.01 | 1.14 | 1 |
+| 20–50 | 0.02 | 0.03 | 1.00 | 2 |
+| 50–100 | 0.03 | 0.05 | 0.95 | 3 |
+| 100–200 | 0.09 | 0.13 | 1.08 | 4–5 |
+| 200–400 | 0.11 | 0.14 | 1.17 | 6–7 |
+
+- The trailing unit reads high where the ocean is quiet and low where it is turbulent. Median trailing chi per thermistor below 300 m HAB is 1.4e-10 to 1.2e-9 K²/s and changes little with height. Median leading chi rises from 1.6–2.9e-9 at 200–300 m HAB to 2.7–6.9e-8 at 10–20 m. All three thermistors show this, in both directions. Below 100 m HAB the trailing median is under the leading median on each of the 15 casts.
+- One reading is that the trailing thermistors measure the wake of the rosette, whose chi depends weakly on the ambient chi. This mechanism has not been tested.
+- A trailing/leading ratio pooled over depth mixes both signs. Values near 1 do not show that the trailing unit is free of the wake.
+- The two leading units agree within 17 % in every HAB class although they are different instruments sampling at different times. This agreement supports using the leading unit only (`product.clean`).
+
 ## Task 6 report: default switches on the RR2610 tow
 
 Full tow, both units (`madeira/data/scratch/rr2610_minnow_full/task6/`, script and per-segment tables there). Product rules of `minnow_chi_product_RR2610.m:37–96` for every variant: low-SNR χ = max(χ_obs, 1e-13), QC no spike and Wmin ≥ 0.5 m/s, ε_χ from the 40 m gradients, geometric mean of passing thermistors, clean unit per direction. Ratios to `rr2610`, clean unit rows with finite χ. `noise_mean` is the `mean` estimator in the volt domain. `noise_mean_T` (temperature domain) is shown only for the ν bias of finding 8. `fp07_single` is not in `default`.
@@ -127,3 +181,4 @@ Full tow, both units (`madeira/data/scratch/rr2610_minnow_full/task6/`, script a
 | 2026-11-26 | task 6, full-tow ν | all 125,139 minnow1 t1 segments, `pdeep` | ν from the median/p5 spread over 60–140 Hz is 3.69 on the temperature spectra and 5.91 on the voltage spectra. Temperature spectra divided by each segment's slope² give 5.91. Over the full tow the temperature-domain spread mixes noise levels through the varying calibration slope (finding 8), so a temperature-domain `mean` estimator scales p5 by 6.26 instead of 3.7. Above 40 Hz that "mean noise" exceeds the median segment spectrum. The first full-tow switch run with `noise_domain="T"` cut χ_obs of the top 1 % of segments at HAB < 20 m by a median factor of 500. That run is superseded |
 | 2026-12-17 | task 7, `product.product` `rr2610` | Matthew's `Seg` as input (N2, dTdz renamed to the fit40 columns), `test_minnow_product_rr2610` | `U` 250,278 and `Clean` 125,141 rows matched on unit and time. `nsens`, `flag`, `lowsnr` identical on every `Clean` row, 83,320 finite χ in both, χ within 5.5e-8 (the single precision of `Seg`). `chiH` the same 102,255 finite and NaN cells, values within 5.5e-8. A check with `w_min` 0.45 changes 3,190 rows and 1,768 `chiH` cells, so the comparison detects a QC change. `default` product on the same `Seg`: 929 thermistors dropped by the cap test, 7,205 of 68,736 clean rows at HAB < 400 m with the pair flag, 3,763 with χ ≤ 0 |
 | 2026-12-17 | task 7, JC299 through the product | yo-yo A and B segment files from sea (`default` chi), `ProductParams.default()` with the deployment `slow_w` as `w_min`, against the at-sea `chi_on_profiles` 4 m bins | Bins with χ: A 0.863 at sea, 0.874 product. B 0.281 at sea, 0.305 product. No bin has χ at sea alone. Median per-bin log10(product/at sea) 0.000 in every depth band and direction, −0.022 on B upcasts at 500–1000 m. 10th percentile −0.36 to −0.85 on B upcasts, where the low-SNR share is 3–13 %: the product keeps the quiet segments `flag == 0` dropped. Downcasts 10th–90th percentile within ±0.2. Cap test drops 451 (A) and 693 (B) thermistors, so `default` chi does reach 100 Hz on JC299, unlike RR2610. Pair flag on 1.0 % of clean rows in both. ε_χ: median change 0.000, bins A 0.863 → 0.868, B 0.281 → 0.304. eps_B: median −0.123 (A) and −0.141 (B) decades, bins A 0.863 → 0.829, B 0.281 → 0.269, from the `epsB_ok` filter: at sea every fit counted, including fits with kB_fit beyond 2 kc |
+| 2026-12-24 | task 8, `minnow.diagnostics` | JC299 CTD001 and yo-yo B segment files (CTD014–028) | `chi_profiles`, `wake_ratios` and `leading_speed_response` equal to the at-sea madcruise functions they replace to rtol 1e-10. `wake_table` and `sensor_ratios` are new, results in the JC299 section |
