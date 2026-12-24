@@ -23,7 +23,7 @@ Severity: **A** changes chi beyond the quoted uncertainties, **B** bug or incons
 | 1 | A | `minnow_chi_RR2610.m:127` | noise spectrum is the 5th percentile of all segment spectra and is subtracted as the mean noise | hour `modsom_00010`, both units: above 60 Hz the spectra are pure noise, median/p5 = 3.27–3.30, χ²(ν = 5.8) predicts 3.36. So p5 ≈ 0.26 × mean noise, ≈ 0.74 of the noise integral stays in each χ_obs, and the `3*noisef` cutoff lies near 0.8 × mean noise. The README noise-equivalent χ (4e-12, 1–30 cpm) is low by ≈ 3.8× | `noise_estimator="mean"` in `default`, `"p5"` in `rr2610` |
 | 2 | B | `minnow_chi_RR2610.m:151` | `max(NaN, 1e-12)` returns 1e-12, so a NaN or non-positive N2 sets ε to the floor and kB to ≈ 12 cpm. F is then the Kraichnan fraction of [k1, kc] for that kB: 0.1 (χ = 10 χ_obs) when kc is a few cpm, ≈ 0.9 when the band extends far past 12 cpm. Either way F is unrelated to the turbulence (corrected 2026-11-26 from "F at its 0.1 floor", `test_nan_background_matlab_vs_default`) | `Seg`: 1.1 % of segments have NaN or non-positive `N2_10`, 40 % of those have F = 0.1. 29 of 297,077 QC, non-low-SNR segments affected | `eps_floor_nan=False` in `default`: F = 1, flag 64 |
 | 3 | B | `minnow_chi_RR2610.m:60–70`, `minnow_chi_product_RR2610.m:46–65` | the F iteration uses 10 m running-mean gradients, the product's ε_χ and K_T use 40 m fits with that same χ. The README rejects the 10 m gradients for ε | code | `grad_for_F="fit40"` in `default` |
-| 4 | B | `minnow_chi_RR2610.m:13, 133` | FP07 double pole, τ = 5 ms U^-0.32. README justifies 5 ms with the mako2 inversion, which gave a single-pole τ. At 50 Hz, τ = 5.7 ms, the double pole corrects 3.5× more | code and README | double pole in both presets, `fp07_model="single"` switch. Open question to Matthew |
+| 4 | B | `minnow_chi_RR2610.m:13, 133` | FP07 double pole, τ = 5 ms U^-0.32. README justifies 5 ms with the mako2 inversion, which gave a single-pole τ. At 50 Hz, τ = 5.7 ms, the double pole corrects 3.5× more | code and README | single pole with τ0 = 4.5 ms in `default` since 2026-12-24 (section FP07 response), double pole in `rr2610` |
 | 5 | B | `minnow_align_RR2610.m:122–127` | `pdeep` poly2 fitted below 2000 dbar, applied to every segment | valid for RR2610 (analysed data below ~2700 dbar). Whole-tow poly3 residual 7–17 m°C rms (`align.log`) | per-cruise calibration (JC299 spans ~4–20 °C) |
 | 6 | B | `minnow_chi_RR2610.m:146–153` | χ_obs sums bins 2..ic (≈ [k1 − dk/2, kc + dk/2]), F integrates [k1, kc] | code. Up to ~1.5× for segments with 2–3 bins | F over the same bin edges in `default` |
 | 7 | C | `minnow_chi_product_RR2610.m:28`, `wake_stats.txt` | comment and stats label say QC drops low-SNR segments. Code drops only spikes (`bad = 32`) | code. README matches the code | none |
@@ -69,6 +69,7 @@ Implementation choices that differ from Matlab independent of the presets. Add a
 | F gradients (`default`) | 10 m running means (`run10`) for F, 40 m fits for ε_χ in the product | `unit_segments(background={"run10": ..., "fit40": ...})`, `grad_for_F="fit40"` picks the gradients for F and ε_χ. Every entry goes into the table as `N2_<name>`, `dTdz_<name>` | `rr2610` keeps `"run10"` |
 | no environment (`default`) | NaN or non-positive N2 sets ε to the 1e-12 floor | `matlab_nan_max=False` also treats N2 ≤ 0 as undefined: F = 1, flag 64, ε_χ NaN | `rr2610` unchanged |
 | viscosity (`default`) | deep-water fit in T only, × 1.02 | `viscosity_seawater`: 1e-4 (17.91 − 0.5381 t + 0.00694 t² + 0.02305 S)/ρ, the `ctdchipod.seawater.viscosity` formula, ρ from `gsw.rho_t_exact`. At 2 °C, 34.8 g/kg, 3000 dbar 1.70e-6 against 1.72e-6 m²/s. kB changes by ν^(-1/4), about 0.5 % | `rr2610` keeps the fit |
+| FP07 response (`default`) | double pole, τ = 5 ms U^-0.32 | single pole, τ = 4.5 ms U^-0.32, the mako2 fit. `chi_tau003` and `chi_tau008` use the single pole too | `rr2610` keeps the double pole. Effect on JC299 in the FP07 response section |
 | product low-SNR (`default`) | χ = max(χ_obs, 1e-13) for flag bit 4 | `ProductParams(lowsnr="keep")`: χ = χ_obs, which can be ≤ 0, as in the FCTD noise-floor rules. A pair with a non-positive χ is combined by arithmetic mean. Grids use `grid_stat="geomean"` over positive values and report `n` and `lowsnr_share` per bin | `rr2610` keeps the floor and arithmetic means |
 | product pair test (`default`) | none | `cap_test=True`: when only one thermistor of a pair has f(kc) = kc max(abs(W), 0.2 m/s) ≥ 100 Hz and its partner passes QC, it is dropped (unit flag 128). `pair_ratio=10`: unit flag 256 where both pass and χ differs by more than 10×, nothing excluded. RR2610 `Seg` (clean, QC, HAB < 400 m, not low-SNR): pair ratio median / 90th / 99th 1.59 / 4.1 / 29 with neither at the cap (49,074 pairs), 18.7 / 538 / 7,432 with one at the cap (575). 10× flags 3.2 % of the first group and 66 % of the second | `rr2610` has neither |
 | product `eps_B` | `Seg.eps_B` per thermistor, `epsB_ok` (kc ≥ 0.5 kB_fit and kB_fit < 590 cpm) as a diagnostic. Not in `U`, `Clean` or the grids | unit `eps_B`: geometric mean of the thermistors that pass QC and have `epsB_ok` and eps_B > 0. Gridded with chi when present. Added for the JC299 1 m profile files, which have had `eps_B` since the cruise | none on the Matlab variables |
@@ -87,7 +88,7 @@ Same setup as JC299: Discovery rosette, two minnows top and bottom, 63 h yo-yo a
 
 ## JC299 (Madeira, Nov–Dec 2026)
 
-Two minnows on the CTD rosette, processed at sea with `MinnowChiParams.default()`. minnow1 is at the bottom pointing down and leads on downcasts, minnow3 is at the top pointing up and leads on upcasts. Deployments: calibration cast CTD001, yo-yo A (CTD002–011 and 013, about 130 m bottom depth), yo-yo B (CTD014–028, about 1940 m). Settings and evidence per unit: `madeira-cruise-proc`, `parameters/minnow/jc299.yml`. The ratios below are from `modfish.minnow.diagnostics` on the at-sea segment files (2026-12-24).
+Two minnows on the CTD rosette, processed at sea with `MinnowChiParams.default()`, which then had the double-pole FP07 response with τ0 = 5 ms. χ ratios in this section are from those files. minnow1 is at the bottom pointing down and leads on downcasts, minnow3 is at the top pointing up and leads on upcasts. Deployments: calibration cast CTD001, yo-yo A (CTD002–011 and 013, about 130 m bottom depth), yo-yo B (CTD014–028, about 1940 m). Settings and evidence per unit: `madeira-cruise-proc`, `parameters/minnow/jc299.yml`. The ratios below are from `modfish.minnow.diagnostics` on the at-sea segment files (2026-12-24).
 
 ### Thermistors
 
@@ -139,9 +140,36 @@ Yo-yo B by height above bottom (`wake_table(by="hab")`), median over the 50 m de
 - A trailing/leading ratio pooled over depth mixes both signs. Values near 1 do not show that the trailing unit is free of the wake.
 - The two leading units agree within 17 % in every HAB class although they are different instruments sampling at different times. This agreement supports using the leading unit only (`product.clean`).
 
+## FP07 response
+
+The Matlab code pairs a double pole with τ0 = 5 ms. The README supports 5 ms with an inversion on mako2, an Epsi package of the same build as the minnows. That inversion (`fp07_tau_inversion_mako2_depl01.m`, in `MHA/epsifish/` next to `minnow_chi/` on the archive) fitted a single pole, |H|² = 1/(1 + (2πfτ)²), τ = τ0 U^-0.32, and did not try a double pole. `default` uses the model and value of the inversion since 2026-12-24.
+
+- **Fit.** Single-pole τ0 that matches the t2 gradient spectra to a theoretical shape with ε from the shear probes. 4.5 ms for both the Batchelor and the Kraichnan shape with the fit starting at 0.1 kB, the script's default. This is 5.2 ms at 0.65 m/s.
+- **Uncertainty.** Starting the fit at 0.03 or 0.2 kB gives 5.5–6.5 or 2.5–3.5 ms. With ε free as well, all six fits run to the upper edge of the ε range (8 × the measured ε) with τ0 of 12–20 ms, so the fit depends on the shear ε. One thermistor on one deployment, fall speeds 0.56–0.76 m/s (tercile medians). JC299 ran near 1 m/s.
+- **Correction 1/|H|²** at 1 m/s and 20, 30, 50, 100 Hz: 1.3, 1.7, 3.0, 9.0 for the single pole at 4.5 ms, 2.0, 3.6, 12, 118 for the double pole at 5 ms.
+
+Effect on JC299 yo-yo B (CTD014–028), same alignment, calibration, noise and kc, `ProductParams.default()` with `w_min` 0.4 m/s, leading unit, 114,938 segments with positive χ. The double-pole run reproduces the at-sea files (flags equal, χ within 3e-4).
+
+| HAB [m] | median χ, double 5 ms | median χ, single 4.5 ms | median segment ratio | ratio of mean χ |
+|---|---|---|---|---|
+| 10–20 | 5.0e-8 | 2.3e-8 | 0.48 | 0.15 |
+| 20–50 | 2.4e-8 | 1.2e-8 | 0.50 | 0.20 |
+| 50–100 | 7.5e-9 | 4.5e-9 | 0.61 | 0.24 |
+| 100–200 | 2.6e-9 | 1.8e-9 | 0.71 | 0.31 |
+| 200–400 | 2.3e-9 | 1.6e-9 | 0.70 | 0.27 |
+| 400–700 | 1.1e-9 | 8.5e-10 | 0.77 | 0.23 |
+| 700–1000 | 2.9e-10 | 2.4e-10 | 0.84 | 0.50 |
+| 1000–1500 | 3.7e-10 | 3.1e-10 | 0.84 | 0.42 |
+| all | | | 0.73 | 0.23 |
+
+- ε_χ and K_T of a segment change by the same factor as χ.
+- Means change more than medians because the highest cutoffs have the largest corrections.
+- A single pole with 5 ms gives an overall median ratio of 0.76.
+- This comparison shows the sensitivity to the response. It does not test which response is right.
+
 ## Task 6 report: default switches on the RR2610 tow
 
-Full tow, both units (`madeira/data/scratch/rr2610_minnow_full/task6/`, script and per-segment tables there). Product rules of `minnow_chi_product_RR2610.m:37–96` for every variant: low-SNR χ = max(χ_obs, 1e-13), QC no spike and Wmin ≥ 0.5 m/s, ε_χ from the 40 m gradients, geometric mean of passing thermistors, clean unit per direction. Ratios to `rr2610`, clean unit rows with finite χ. `noise_mean` is the `mean` estimator in the volt domain. `noise_mean_T` (temperature domain) is shown only for the ν bias of finding 8. `fp07_single` is not in `default`.
+Full tow, both units (`madeira/data/scratch/rr2610_minnow_full/task6/`, script and per-segment tables there). Product rules of `minnow_chi_product_RR2610.m:37–96` for every variant: low-SNR χ = max(χ_obs, 1e-13), QC no spike and Wmin ≥ 0.5 m/s, ε_χ from the 40 m gradients, geometric mean of passing thermistors, clean unit per direction. Ratios to `rr2610`, clean unit rows with finite χ. `noise_mean` is the `mean` estimator in the volt domain. `noise_mean_T` (temperature domain) is shown only for the ν bias of finding 8. `fp07_single` (τ0 = 5 ms) was not in `default` when this table was made. `default` here has the double pole.
 
 | variant | HAB 0–20 m χ median / mean | 20–100 m | 100–300 m | > 300 m | all: χ median / mean | all: ε_χ median / mean | low-SNR share, all |
 |---|---|---|---|---|---|---|---|
@@ -182,3 +210,4 @@ Full tow, both units (`madeira/data/scratch/rr2610_minnow_full/task6/`, script a
 | 2026-12-17 | task 7, `product.product` `rr2610` | Matthew's `Seg` as input (N2, dTdz renamed to the fit40 columns), `test_minnow_product_rr2610` | `U` 250,278 and `Clean` 125,141 rows matched on unit and time. `nsens`, `flag`, `lowsnr` identical on every `Clean` row, 83,320 finite χ in both, χ within 5.5e-8 (the single precision of `Seg`). `chiH` the same 102,255 finite and NaN cells, values within 5.5e-8. A check with `w_min` 0.45 changes 3,190 rows and 1,768 `chiH` cells, so the comparison detects a QC change. `default` product on the same `Seg`: 929 thermistors dropped by the cap test, 7,205 of 68,736 clean rows at HAB < 400 m with the pair flag, 3,763 with χ ≤ 0 |
 | 2026-12-17 | task 7, JC299 through the product | yo-yo A and B segment files from sea (`default` chi), `ProductParams.default()` with the deployment `slow_w` as `w_min`, against the at-sea `chi_on_profiles` 4 m bins | Bins with χ: A 0.863 at sea, 0.874 product. B 0.281 at sea, 0.305 product. No bin has χ at sea alone. Median per-bin log10(product/at sea) 0.000 in every depth band and direction, −0.022 on B upcasts at 500–1000 m. 10th percentile −0.36 to −0.85 on B upcasts, where the low-SNR share is 3–13 %: the product keeps the quiet segments `flag == 0` dropped. Downcasts 10th–90th percentile within ±0.2. Cap test drops 451 (A) and 693 (B) thermistors, so `default` chi does reach 100 Hz on JC299, unlike RR2610. Pair flag on 1.0 % of clean rows in both. ε_χ: median change 0.000, bins A 0.863 → 0.868, B 0.281 → 0.304. eps_B: median −0.123 (A) and −0.141 (B) decades, bins A 0.863 → 0.829, B 0.281 → 0.269, from the `epsB_ok` filter: at sea every fit counted, including fits with kB_fit beyond 2 kc |
 | 2026-12-24 | task 8, `minnow.diagnostics` | JC299 CTD001 and yo-yo B segment files (CTD014–028) | `chi_profiles`, `wake_ratios` and `leading_speed_response` equal to the at-sea madcruise functions they replace to rtol 1e-10. `wake_table` and `sensor_ratios` are new, results in the JC299 section |
+| 2026-12-24 | FP07 response of `default` | JC299 yo-yo B (CTD014–028) from the raw files | single pole, τ0 = 4.5 ms, against the double pole at 5 ms: median χ ratio 0.73, 0.48 at 10–20 m HAB. See the FP07 response section |

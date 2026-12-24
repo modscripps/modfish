@@ -41,7 +41,7 @@ def test_kfrac_limits():
     assert chi.kfrac(1e3, a) == pytest.approx(1.0)
 
 
-def _kraichnan_case(chi_true=1e-8, kB=150.0, U=0.8, nu=1.6e-6, dTdz=1e-3):
+def _kraichnan_case(chi_true=1e-8, kB=150.0, U=0.8, nu=1.6e-6, dTdz=1e-3, tau0=0.005, fp07_model="double"):
     """Frequency spectrum of a Kraichnan gradient spectrum seen through the instrument response."""
     p = chi.MinnowChiParams.rr2610()
     D, aK = p.D, p.aK
@@ -49,7 +49,7 @@ def _kraichnan_case(chi_true=1e-8, kB=150.0, U=0.8, nu=1.6e-6, dTdz=1e-3):
     k = f / U
     y = k / kB
     Sk = chi_true / (6 * D) * (aK**2 / kB) * y * np.exp(-aK * y)  # (K/m)^2/cpm, integrates to chi/(6D)
-    H = spectra.transfer(f, FS, np.array([U]), p.tau0s[0], p.tau_exp)[:, 0]
+    H = spectra.transfer(f, FS, np.array([U]), tau0, p.tau_exp, fp07_model)[:, 0]
     Phi_f = Sk * U * H  # back to frequency, through the response
     eps = (2 * np.pi * kB) ** 4 * nu * D**2
     N2 = eps * 2 * p.gamma * dTdz**2 / chi_true
@@ -143,3 +143,18 @@ def test_default_preset_switches():
     assert (p.noise_estimator, p.matlab_nan_max, p.grad_for_F, p.F_band, p.nu_rr2610) == ("mean", False, "fit40", "bins", False)
     r = chi.MinnowChiParams.rr2610()
     assert (r.noise_estimator, r.matlab_nan_max, r.grad_for_F, r.F_band, r.nu_rr2610) == ("p5", True, "run10", "k1_kc", True)
+
+
+def test_fp07_response_per_preset():
+    d, r = chi.MinnowChiParams.default(), chi.MinnowChiParams.rr2610()
+    assert (d.fp07_model, d.tau0s[0]) == ("single", 0.0045)
+    assert (r.fp07_model, r.tau0s[0]) == ("double", 0.005)
+
+
+def test_default_recovers_chi_behind_the_mako2_fp07_response():
+    """Response fitted on mako2: single pole, 4.5 ms U^-0.32."""
+    f, Phi_f, U, N2, dTdz, nu, _ = _kraichnan_case(tau0=0.0045, fp07_model="single")
+    noise = np.full(f.size, Phi_f.max() * 1e-6)
+    args = (np.array([v]) for v in (U, N2, dTdz, nu))
+    res = chi.segment_chi((Phi_f + noise)[:, None], f, FS, *args, chi.MinnowChiParams.default(), noise=noise)
+    assert res["chi"][0] == pytest.approx(1e-8, rel=0.05)
