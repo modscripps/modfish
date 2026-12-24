@@ -43,11 +43,14 @@ class MinnowChiParams:
         Samples: segment length, step, Welch piece and overlap.
     tau0s : tuple of float
         s, FP07 tau0 values. The first is the product, the others are the
-        sensitivity runs (`chi_tau003`, `chi_tau008`).
+        sensitivity runs (`chi_tau003`, `chi_tau008`), with the same
+        `fp07_model`.
     tau_exp : float
         tau = tau0 U^tau_exp.
     fp07_model : str
-        "double" or "single" pole.
+        "double" or "single" pole. tau0 belongs to the model it was fitted
+        with. `default()` uses the single pole with 4.5 ms fitted on mako2,
+        `rr2610()` the double pole with 5 ms of the Matlab code.
     D : float
         m^2/s, thermal diffusivity.
     gamma, q : float
@@ -150,7 +153,8 @@ class MinnowChiParams:
     @classmethod
     def default(cls):
         """modfish defaults: the RR2610 settings with the review corrections (`minnow_validation_notes.md`)."""
-        return cls(noise_estimator="mean", noise_domain="volts", matlab_nan_max=False, grad_for_F="fit40", F_band="bins", nu_rr2610=False)
+        return cls(noise_estimator="mean", noise_domain="volts", matlab_nan_max=False, grad_for_F="fit40", F_band="bins",
+                   nu_rr2610=False, fp07_model="single", tau0s=(0.0045, 0.003, 0.008))
 
     @property
     def aK(self):
