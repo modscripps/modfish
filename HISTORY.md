@@ -1,5 +1,13 @@
 # History
 
+## Unreleased
+
+### Bug fixes
+-   `utils.nsqfcn` (and so `io.add_n2`) converts pressure to depth with
+    hydrostatic balance and uses local gravity. It used to treat 1 dbar
+    as 1 m. N^2 increases by about 0.5% near the surface and 3% near
+    5000 dbar.
+
 ## 2026.10.0
 
 ### New Features
