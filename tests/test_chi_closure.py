@@ -1,3 +1,4 @@
+import gsw
 import numpy as np
 import pytest
 import xarray as xr
@@ -15,14 +16,13 @@ def table():
     return BandResponse.build(P, FS, 2.0)
 
 
-def _ctd(minutes=5.0, fs=16.0, tz=-0.01, sz=0.0):
+def _ctd(minutes=5.0, fs=16.0, tz=-0.01, sz=0.0, p0=100.0, t0=20.0):
     n = int(minutes * 60 * fs)
     time = np.datetime64("2025-12-06T00:00:00") + (np.arange(n) / fs * 1e9).astype("timedelta64[ns]")
-    p = 100.0 + 3.0 * np.arange(n) / fs  # 3 dbar/s descent
-    t = 20.0 + tz * (p - 100.0)
-    SP = 35.0 + sz * (p - 100.0)
+    p = p0 + 3.0 * np.arange(n) / fs  # 3 dbar/s descent
+    t = t0 + tz * (p - p0)
+    SP = 35.0 + sz * (p - p0)
     lon, lat = np.full(n, -139.5), np.full(n, 1.0)
-    import gsw
     SA = gsw.SA_from_SP(SP, p, lon, lat)
     CT = gsw.CT_from_t(SA, t, p)
     sgth0 = gsw.sigma0(SA, CT)
@@ -42,6 +42,30 @@ def test_stratification_recovers_linear_gradients():
     assert np.all(s.n2.values > 0)
     assert np.abs(s.Sz.values).max() < 1e-4
     assert np.all(np.abs(s.Rrho.values) > 100)  # Sz ~ 0
+
+
+@pytest.mark.parametrize("p0", [100.0, 1500.0, 4000.0])
+def test_stratification_n2_matches_gsw_nsquared(p0):
+    ctd = _ctd(tz=-0.0006, sz=0.0001, p0=p0, t0=4.0)
+    # Reference salinity: the SA anomaly atlas is piecewise linear in p, and
+    # the boxcar smooths over kinks that the 1 s reference below resolves.
+    ctd["SA"] = ("time", gsw.SR_from_SP(ctd.SP.values))
+    ctd["CT"] = ("time", gsw.CT_from_t(ctd.SA.values, ctd.t.values, ctd.p.values))
+    centers = ctd.time.values[16 * 60 : 16 * 240 : 16 * 10]
+    coarse = ctd.isel(time=slice(None, None, 16))
+    n2, p_mid = gsw.Nsquared(coarse.SA, coarse.CT, coarse.p, coarse.lat)
+    p_c = ctd.p.sel(time=centers).values
+    s = stratification(ctd, centers, P)
+    assert s.n2.values == pytest.approx(np.interp(p_c, p_mid, n2), rel=2e-3)
+
+
+def test_stratification_gradients_are_per_meter():
+    ctd = _ctd(tz=-0.0006, sz=0.0001, p0=4000.0, t0=4.0)
+    centers = ctd.time.values[16 * 60 : 16 * 240 : 16 * 10]
+    dp_dz = (np.gradient(ctd.p) / np.gradient(ctd.depth))[np.searchsorted(ctd.time.values, centers)]
+    s = stratification(ctd, centers, P)
+    assert s.Tz.values == pytest.approx(-0.0006 * dp_dz, rel=2e-3)
+    assert s.Sz.values == pytest.approx(0.0001 * dp_dz, rel=2e-3)
 
 
 def test_stratification_negative_n2_when_inverted():
@@ -156,14 +180,14 @@ def test_chi_pe_scales_as_alpha_squared(table):
 
 
 def test_one_nan_does_not_void_the_boxcar():
-    """A single missing sgth0 sample leaves n2 finite at every center."""
+    """A single missing SA sample leaves n2 finite at every center."""
     ctd = _ctd(tz=-0.01)
     centers = ctd.time.values[16 * 60 : 16 * 240 : 16 * 10]
     base = stratification(ctd, centers, P)
     holed = ctd.copy()
-    sgth0 = ctd["sgth0"].values.copy()
-    sgth0[sgth0.size // 2] = np.nan
-    holed["sgth0"] = ("time", sgth0)
+    SA = ctd["SA"].values.copy()
+    SA[SA.size // 2] = np.nan
+    holed["SA"] = ("time", SA)
     one = stratification(holed, centers, P)
     assert np.isfinite(one.n2.values).all()
     assert one.n2.values == pytest.approx(base.n2.values, rel=0.01)
@@ -175,9 +199,9 @@ def test_nan_stretch_longer_than_the_window_gives_nan_n2():
     size = max(int(round(P.closure_window * 16.0)), 3)
     mid = ctd.sizes["time"] // 2
     holed = ctd.copy()
-    sgth0 = ctd["sgth0"].values.copy()
-    sgth0[mid - size : mid + size] = np.nan
-    holed["sgth0"] = ("time", sgth0)
+    SA = ctd["SA"].values.copy()
+    SA[mid - size : mid + size] = np.nan
+    holed["SA"] = ("time", SA)
     out = stratification(holed, ctd.time.values[[mid]], P)
     assert np.isnan(out.n2.values[0])
 

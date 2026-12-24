@@ -178,7 +178,7 @@ def chi_dataset(ctd: xr.Dataset, casts: xr.Dataset, c1, ranges: pd.DataFrame,
     ----------
     ctd : xarray.Dataset
         L1 `ctd` group (16 Hz), with `time`, `depth`, `p`, `lon`, `lat`,
-        `t`, `SP`, `sgth0`.
+        `t`, `SP`, `SA`, `CT`.
     casts : xarray.Dataset
         L1 `casts` group, dim `cast`, with `start_time`, `end_time`.
     c1 : numpy.ndarray

@@ -33,23 +33,33 @@ def _interp_at(centers_ns, time_ns, values):
 
 
 def stratification(ctd: xr.Dataset, centers, params: ChiParams) -> xr.Dataset:
-    """n2, Tz, Sz, alpha, beta and Rrho over `closure_window` at `centers`.
+    r"""n2, Tz, Sz, alpha, beta and Rrho over `closure_window` at `centers`.
 
-    Boxcar means of `p`, `t`, `SP`, `sgth0` over the window, gradients of
-    the smoothed series against the smoothed pressure (dbar taken as m),
+    Boxcar means of `p`, `t`, `SP`, `SA`, `CT`, `lat` over the window,
+    gradients of the smoothed series against the smoothed pressure,
     interpolated to the window centers. `alpha`, `beta` from gsw at the
     smoothed state.
+
+    The buoyancy frequency is referenced to the local pressure,
+
+    $$ N^2 = g^2 \rho \left( \beta \frac{dS_A}{dP}
+    - \alpha \frac{d\Theta}{dP} \right) $$
+
+    with $P$ in Pa, $g$ from `gsw.grav` and $\rho$, $\alpha$, $\beta$ from
+    `gsw.rho_alpha_beta` at the smoothed state. `Tz` and `Sz` are converted
+    from per dbar to per meter with hydrostatic balance, $dP = \rho g\,dz$,
+    $z$ positive down.
 
     Parameters
     ----------
     ctd : xarray.Dataset
         CTD record on dim `time`, with data variables `p`, `t`, `SP`,
-        `sgth0`, `lon`, `lat`.
+        `SA`, `CT`, `lon`, `lat`.
     centers : numpy.ndarray
         datetime64, window centers at which the gradients and derived
         variables are evaluated.
     params : ChiParams
-        Supplies `closure_window` (s), `g` and `rho_0`.
+        Supplies `closure_window` (s).
 
     Returns
     -------
@@ -80,12 +90,17 @@ def stratification(ctd: xr.Dataset, centers, params: ChiParams) -> xr.Dataset:
             mean = num / den
         return np.where(den < 0.5, np.nan, mean)
 
-    ps, ts, SPs, sg = smooth("p"), smooth("t"), smooth("SP"), smooth("sgth0")
+    ps, ts, SPs = smooth("p"), smooth("t"), smooth("SP")
+    SAs, CTs, lats = smooth("SA"), smooth("CT"), smooth("lat")
     dp = np.gradient(ps)
+    rho, alpha_ct, beta_ct = gsw.rho_alpha_beta(SAs, CTs, ps)
+    grav = gsw.grav(lats, ps)
+    dbar_to_pa = 1e4
+    dp_dz = rho * grav / dbar_to_pa  # dbar/m, hydrostatic balance
     with np.errstate(divide="ignore", invalid="ignore"):
-        n2 = params.g / params.rho_0 * np.gradient(sg) / dp
-        Tz = np.gradient(ts) / dp
-        Sz = np.gradient(SPs) / dp
+        n2 = grav * dp_dz * (beta_ct * np.gradient(SAs) - alpha_ct * np.gradient(CTs)) / dp
+        Tz = np.gradient(ts) / dp * dp_dz
+        Sz = np.gradient(SPs) / dp * dp_dz
     small = np.abs(dp) < 1e-6
     n2[small] = Tz[small] = Sz[small] = np.nan
 
@@ -107,9 +122,9 @@ def stratification(ctd: xr.Dataset, centers, params: ChiParams) -> xr.Dataset:
         coords=dict(time=np.asarray(centers).astype("datetime64[ns]")))
     out["n2"].attrs = dict(long_name="buoyancy frequency squared", units="1/s^2")
     out["Tz"].attrs = dict(long_name="vertical temperature gradient", units="K/m",
-                           note="gradient per dbar, dbar taken as m")
+                           note="z positive down")
     out["Sz"].attrs = dict(long_name="vertical practical salinity gradient", units="1/m",
-                           note="gradient per dbar, dbar taken as m")
+                           note="z positive down")
     out["alpha"].attrs = dict(long_name="thermal expansion coefficient", units="1/K")
     out["beta"].attrs = dict(long_name="haline contraction coefficient", units="kg/g")
     out["Rrho"].attrs = dict(long_name="density ratio alpha Tz / (beta Sz)", units="1")

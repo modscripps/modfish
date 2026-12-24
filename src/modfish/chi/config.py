@@ -68,9 +68,9 @@ class ChiParams:
     gamma, g : float
         Closure constants (mixing efficiency, gravity).
     rho_0 : float
-        kg/m^3, reference density. Used by `stratification` for
-        `n2 = (g / rho_0) d(sigma_0)/dp`; the closure prefactor is
-        `(g alpha)^2 / n2` and carries no `rho_0`.
+        kg/m^3, reference density. Unused since `stratification` takes
+        density and gravity from gsw. Kept so that existing configurations
+        load.
     nu, D, q : float
         Batchelor constants (kinematic viscosity, thermal diffusivity,
         universal constant).
