@@ -83,7 +83,7 @@ chi:
   #   D: 1.4e-7        # m^2/s, thermal diffusivity
   #   q: 3.7           # Batchelor constant
   #   gamma: 0.2       # mixing efficiency
-  #   rho_0: 1026.0    # kg/m^3, reference density
+  #   rho_0: 1026.0    # kg/m^3, reference density, unused
   #   g: 9.8           # m/s^2
 
 # Top level

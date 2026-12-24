@@ -7,6 +7,16 @@
     hydrostatic balance and uses local gravity. It used to treat 1 dbar
     as 1 m. N^2 increases by about 0.5% near the surface and 3% near
     5000 dbar.
+-   `chi.closure.stratification` computes `n2` referenced to the local
+    pressure, with hydrostatic balance and local gravity. It used the
+    gradient of `sgth0`, as the Matlab original does, which biases `n2`
+    low at depth. In MOTIVE d12 down casts `n2` increases by 23% in the
+    median at 1000 to 1250 dbar. `eps_chi` decreases by 22% and `chi_tot`
+    by 5%. The changes are larger below. Chi products need a rerun to
+    pick this up.
+-   `Tz` and `Sz` from the same function are gradients per meter. They
+    were per dbar. `Rrho` is unchanged.
+-   `ChiParams.rho_0` is unused. It is still accepted.
 
 ## 2026.10.0
 

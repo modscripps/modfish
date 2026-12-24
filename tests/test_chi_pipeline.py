@@ -72,10 +72,10 @@ def test_nan_closure_input_flags_no_environment(l1_and_files):
     params = ChiParams(enabled=True, gain=50.0)
     c1, ranges = load_c1(files, gap=params.gap)
     ctd = l1["ctd"].to_dataset()
-    sgth0 = ctd["sgth0"].values.copy()
-    lo = sgth0.size // 3
-    sgth0[lo : lo + 16 * 120] = np.nan  # 2 min, wider than closure_window
-    ctd["sgth0"] = ("time", sgth0)
+    SA = ctd["SA"].values.copy()
+    lo = SA.size // 3
+    SA[lo : lo + 16 * 120] = np.nan  # 2 min, wider than closure_window
+    ctd["SA"] = ("time", SA)
     ds = chi_dataset(ctd, l1["casts"].to_dataset(), c1, ranges, params)
     hit = np.isnan(ds.n2.values) & np.isfinite(ds.chi.values)
     assert hit.sum() > 10
